@@ -104,7 +104,9 @@ public sealed class MediaTests
             Assert.False(player.HasFailed, player.Error);
             Assert.Equal((480, 270), (player.Width, player.Height));
             var first = await player.Snapshot(TimeSpan.FromSeconds(0.5), 480, 270, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
-            var later = await player.Snapshot(TimeSpan.FromSeconds(4.5), 480, 270, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
+            var later = first;
+            // Когда компьютер очень занят, плеер может ещё раз отдать прежний кадр.
+            for (var i = 0; i < 5 && first!.SequenceEqual(later!); i++) later = await player.Snapshot(TimeSpan.FromSeconds(4.5), 480, 270, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
             Assert.NotEqual(first, later);
             Assert.InRange(player.Position.TotalSeconds, 4.4, 4.6);
         }

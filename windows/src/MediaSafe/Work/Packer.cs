@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using MediaSafe.Crypto;
+using MediaSafe.Files;
 using MediaSafe.Media;
 using MediaSafe.Storage;
 using MediaSafe.Vault;
@@ -17,6 +18,9 @@ public abstract record PackResult
     /// <summary>Точно такой же материал в этом архиве уже есть.</summary>
     public sealed record Duplicate(Twin Twin) : PackResult;
 }
+
+/// <summary>Файл в папке изменился или его подменили, пока до него доходила очередь.</summary>
+public sealed class FileChangedException() : IOException("Файл изменился");
 
 /// <summary>На диске нет места под шифротекст.</summary>
 public sealed class NoRoomException() : IOException("На диске не хватает места, чтобы зашифровать этот файл");
@@ -42,10 +46,12 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
     /// <param name="prints">По чему узнавать повторы: архив могут запереть, пока файл шифруется.</param>
     /// <param name="progress">Сколько байт уже зашифровано.</param>
     /// <param name="stop">Прервать и убрать за собой.</param>
-    public async Task<PackResult> Pack(ArchiveKey key, long chatId, string path, Draft draft, Prints prints, Action<long> progress, CancellationToken stop)
+    /// <param name="expected">Приметы файла из папки категории. Потом его уберут, поэтому и проверка строже. Null для остальных.</param>
+    public async Task<PackResult> Pack(ArchiveKey key, long chatId, string path, Draft draft, Prints prints, Action<long> progress, CancellationToken stop, FileStamp? expected = null)
     {
         var facts = await probe.Look(path, stop).ConfigureAwait(false);
         await using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan | FileOptions.Asynchronous);
+        if (expected is not null && Native.Stamp(source.SafeFileHandle) != expected) throw new FileChangedException();
         var size = source.Length;
         var (id, card) = (DocName.NewId(), DocName.Card(DocName.NewId()));
         var parts = (int)Math.Max(1, (size + partSize - 1) / partSize);
@@ -88,6 +94,8 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
                     return new PackResult.Duplicate(twin);
                 }
 
+                if (expected is not null) Prove(place, files, id, size, content, key, mark);
+
                 var now = serverNow();
                 var item = new ItemCard
                 {
@@ -97,7 +105,7 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
                 };
                 stop.ThrowIfCancellationRequested();
                 files.Add(Seal(place, card, item, facts.Thumb, key));
-                outbox.Accept(new Shipment { Id = card.Id, ChatId = chatId, About = id, Created = now, Files = files.ToImmutable() });
+                outbox.Accept(new Shipment { Id = card.Id, ChatId = chatId, About = id, Created = now, Files = files.ToImmutable(), Source = expected is { } stamp ? new SourceFile(path, stamp) : null });
                 prints.Add(chatId, item);
                 catalog.Change(chatId, archive => archive.With(item, card.ToString()));
                 return new PackResult.Packed(item);
@@ -114,6 +122,45 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
             outbox.Abandon(card.Id);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Исходный файл потом исчезнет. Поэтому ещё до отправки расшифровываем то, что лежит в очереди, и сверяем с ним:
+    /// ошибка диска или памяти не должна стоить единственной копии.
+    /// </summary>
+    private static void Prove(string place, IReadOnlyList<ShipmentFile> files, string id, long size, byte[] content, ArchiveKey key, string mark)
+    {
+        using var reader = new SealedReader([.. files.Select(file => new SealedFile(Path.Combine(place, file.Name)))], content, part => DocName.Data(id, part).Bound(files.Count));
+        using var print = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key.For(KeyPurpose.Fingerprint));
+        var buffer = GC.AllocateUninitializedArray<byte>(Portion, pinned: true);
+        try
+        {
+            while (reader.Read(buffer) is > 0 and var read) print.AppendData(buffer, 0, read);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+        }
+        if (reader.Length != size || Convert.ToHexStringLower(print.GetHashAndReset()) != mark) throw new SealBrokenException();
+    }
+
+    /// <summary>Зашифрованный файл на этом диске.</summary>
+    private sealed class SealedFile(string path) : ISegmentSource, IDisposable
+    {
+        private readonly FileStream file = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        public long Length => file.Length;
+
+        public ReadOnlyMemory<byte> Read(int segment, CancellationToken stop)
+        {
+            file.Position = (long)segment * SealedFormat.Segment;
+            var data = new byte[Math.Min(SealedFormat.Segment, file.Length - file.Position)];
+            file.ReadExactly(data);
+            return data;
+        }
+
+        public bool Discard(int segment) => false;
+        public void Dispose() => file.Dispose();
     }
 
     /// <summary>Отправляет исправленную карточку: новое название, категорию или комментарий.</summary>

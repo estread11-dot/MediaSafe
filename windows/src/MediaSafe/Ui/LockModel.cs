@@ -21,6 +21,7 @@ public sealed partial class LockModel(Engine engine, Action<DialogModel> ask) : 
         Note = waiting == 0 ? "" : engine.Uploader.View.Phase == Work.UploadPhase.SignedOut
             ? $"Ждёт отправки: {Words.Files(waiting)}. Чтобы они ушли, откройте архив и войдите в Telegram."
             : $"Отправка идёт и при запертом архиве. Осталось: {Words.Files(waiting)}.";
+        if (engine.Folders.Waiting is > 0 and var here) Note = $"{Note}\nВ папках {Words.Form(here, "ждёт", "ждут", "ждут")} {Words.Files(here)}. Они зашифруются, когда вы откроете архив.".Trim();
     }
 
     public async Task Unlock(string password)

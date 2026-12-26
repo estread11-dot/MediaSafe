@@ -263,6 +263,38 @@ public sealed class ShellTests : LabTests
     });
 
     [Fact]
+    public Task Folders_are_made_by_one_button() => OnScreen(async () =>
+    {
+        var (device, chat, shell) = await Filled();
+        shell.Place = Category(shell, "Лисы");
+        // Папок ещё нет, поэтому кнопка сначала предлагает их сделать.
+        shell.OpenFolderCommand.Execute(null);
+        var folders = Asked<FoldersModel>();
+        Assert.Equal((true, true), (folders.IsOff, folders.ToBin));
+        Assert.EndsWith(@"МедиаСейф\Мой архив\Лисы", folders.Example);
+        folders.Take(@"C:\Windows");
+        Assert.Contains("папка Windows", folders.Error);
+        // Временная папка Windows для архива не годится, поэтому здесь папка рядом с самими тестами.
+        var disk = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "диск-" + Guid.NewGuid().ToString("n")[..8])).FullName;
+        folders.Take(disk);
+        var root = Path.Combine(disk, "МедиаСейф");
+        Assert.Equal(("", root), (folders.Error, folders.Root));
+        folders.TurnOnCommand.Execute(null);
+        Assert.True(folders.IsOn);
+        await Until(() => Directory.Exists(Path.Combine(root, "Мой архив", "Собаки")), "папки появились");
+        Assert.Equal(Path.Combine(root, "Мой архив", "Лисы"), device.Engine.Folders.PathOf(chat.ChatId, ((CategoryRow)shell.Place!).Id));
+        folders.Erase = true;
+        Assert.True(device.Engine.Options.Current.Folders!.Erase);
+
+        folders.TurnOffCommand.Execute(null);
+        await Asked<QuestionModel>().AgreeCommand.ExecuteAsync(null);
+        Assert.Null(device.Engine.Options.Current.Folders);
+        Assert.True(Directory.Exists(root));
+        await Task.Delay(300);
+        Directory.Delete(disk, recursive: true);
+    });
+
+    [Fact]
     public Task Insurance_is_offered_and_a_deleted_group_is_rescued() => OnScreen(async () =>
     {
         var (device, chat, shell) = await Filled();

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.Json.Serialization;
 using MediaSafe.Crypto;
+using MediaSafe.Files;
 using MediaSafe.Storage;
 
 namespace MediaSafe.Work;
@@ -11,6 +12,15 @@ public sealed record ImportJob(long ChatId, string Path, Draft Draft)
 {
     /// <summary>Остался от прошлого запуска. Он мог успеть попасть в архив, и удивляться этому не надо.</summary>
     [JsonIgnore] public bool IsLeftover { get; init; }
+
+    /// <summary>
+    /// Приметы файла из папки категории. Такие файлы на диск в список не записываются: сама папка и есть список, а
+    /// когда материал окажется в Telegram, файл из неё уберут. Null, если файл выбрали или перетащили в окно.
+    /// </summary>
+    [JsonIgnore] public FileStamp? Stamp { get; init; }
+
+    /// <summary>О том, что с этим файлом не вышло, человек уже знает.</summary>
+    [JsonIgnore] public bool IsQuiet { get; init; }
 }
 
 /// <summary>Что показать, пока файлы шифруются.</summary>
@@ -92,6 +102,15 @@ public sealed class Importer(KeyStore keys, Packer packer, Twins twins, Outbox o
         using (key) Remember(key);
     }
 
+    /// <summary>Файл из папки категории обработан. Null вместо повтора — принят в архив, а ошибка говорит, почему нет.</summary>
+    public event Action<ImportJob, Twin?, Exception?>? Handled;
+
+    /// <summary>Файлы, до которых ещё не дошла очередь или которые шифруются прямо сейчас.</summary>
+    public IReadOnlySet<string> Paths()
+    {
+        lock (gate) return queue.Select(next => next.Job.Path).Concat(current is null ? [] : [current.Path]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
     /// <summary>Ложь, если архив заперт.</summary>
     public bool Add(IReadOnlyList<ImportJob> jobs)
     {
@@ -154,10 +173,15 @@ public sealed class Importer(KeyStore keys, Packer packer, Twins twins, Outbox o
                 try
                 {
                     var result = await Pack(key, job, prints, stop).ConfigureAwait(false);
+                    if (job.Stamp is not null) Handled?.Invoke(job, (result as PackResult.Duplicate)?.Twin, null);
                     lock (gate)
-                        summary = result is PackResult.Duplicate { Twin: var twin } && !(twin.IsSure && job.IsLeftover)
-                            ? summary with { Known = summary.Known.Add((job, twin)) }
-                            : summary with { Added = summary.Added + 1 };
+                        summary = result switch
+                        {
+                            // Повтор из папки, который пока не проверить, подождёт там же: говорить о нём рано.
+                            PackResult.Duplicate { Twin.IsSure: false } when job.Stamp is not null => summary,
+                            PackResult.Duplicate { Twin: var twin } when !(twin.IsSure && job.IsLeftover) => summary with { Known = summary.Known.Add((job, twin)) },
+                            _ => summary with { Added = summary.Added + 1 },
+                        };
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested)
                 {
@@ -168,7 +192,10 @@ public sealed class Importer(KeyStore keys, Packer packer, Twins twins, Outbox o
                 {
                     // Один негодный файл не должен мешать остальным.
                     if (e is not (IOException or UnauthorizedAccessException)) ErrorLog.Write("Шифрование файла", e);
-                    lock (gate) summary = summary with { Failed = summary.Failed.Add((job, e)) };
+                    if (job.Stamp is not null) Handled?.Invoke(job, null, e);
+                    // Файл в папке ещё меняется или его уже убрали: это не беда, папку просто посмотрят снова.
+                    if (!job.IsQuiet && !(job.Stamp is not null && e is FileChangedException or FileNotFoundException or DirectoryNotFoundException))
+                        lock (gate) summary = summary with { Failed = summary.Failed.Add((job, e)) };
                 }
                 bool isShort;
                 lock (gate)
@@ -213,7 +240,7 @@ public sealed class Importer(KeyStore keys, Packer packer, Twins twins, Outbox o
         while (true)
             try
             {
-                return await packer.Pack(key, job.ChatId, job.Path, job.Draft, prints, bytes => Volatile.Write(ref doneNow, bytes), stop).ConfigureAwait(false);
+                return await packer.Pack(key, job.ChatId, job.Path, job.Draft, prints, bytes => Volatile.Write(ref doneNow, bytes), stop, job.Stamp).ConfigureAwait(false);
             }
             catch (NoRoomException) when (!outbox.Items.IsEmpty)
             {
@@ -236,7 +263,7 @@ public sealed class Importer(KeyStore keys, Packer packer, Twins twins, Outbox o
         {
             List<ImportJob> left;
             lock (gate) left = [.. current is null ? [] : new[] { current }, .. queue.Select(next => next.Job), .. summary.Unsettled];
-            ledger.Write(key, left);
+            ledger.Write(key, [.. left.Where(job => job.Stamp is null)]);
             rememberedAt = Stopwatch.GetTimestamp();
         }
     }

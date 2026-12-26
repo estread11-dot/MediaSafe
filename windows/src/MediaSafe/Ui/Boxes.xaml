@@ -103,6 +103,53 @@
         </StackPanel>
     </DataTemplate>
 
+    <!-- Папки на компьютере -->
+    <DataTemplate DataType="{x:Type ui:FoldersModel}">
+        <StackPanel Width="452" Margin="24,18,14,14">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE711;" Command="{Binding CloseCommand}" Margin="0,-6,0,-6" AutomationProperties.Name="Закрыть" />
+                <TextBlock Style="{StaticResource BoxTitle}" Text="Папки на компьютере" />
+            </DockPanel>
+            <TextBlock Style="{StaticResource Body}" Margin="0,12,10,0" Text="На компьютере появится папка группы, а внутри по папке на каждую категорию. Положили туда фото или видео, и оно само зашифруется и уйдёт в Telegram, в эту же категорию." />
+            <TextBlock Style="{StaticResource Body}" Margin="0,8,10,0" Text="Создадите новую папку, и появится такая же категория." />
+            <Border Background="{DynamicResource Over}" CornerRadius="8" Padding="14,10" Margin="0,14,10,0">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Height="32" Padding="8,0" Content="Изменить" Command="{Binding ChooseCommand}" VerticalAlignment="Center" />
+                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Text="&#xE838;" FontSize="22" Foreground="{DynamicResource Accent}" Margin="0,0,14,0" />
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Body}" Text="{Binding Root}" ToolTip="{Binding Root}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Style="{StaticResource Small}" Text="{Binding Example, StringFormat=Например: {0}}" ToolTip="{Binding Example}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <TextBlock Style="{StaticResource Name}" Text="Когда файл уже в Telegram" Margin="0,18,0,2" />
+            <StackPanel Margin="-22,0,0,0">
+                <RadioButton Style="{StaticResource Choice}" IsChecked="{Binding ToBin}" AutomationProperties.Name="Убрать в Корзину">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Body}" Text="Убрать исходный в Корзину" />
+                        <TextBlock Style="{StaticResource Small}" Text="Если что, его ещё можно вернуть." />
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton Style="{StaticResource Choice}" IsChecked="{Binding Erase}" AutomationProperties.Name="Стереть совсем">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Body}" Text="Стереть совсем, минуя Корзину" />
+                        <TextBlock Style="{StaticResource Small}" Text="Выбирайте, когда убедитесь, что всё открывается." />
+                    </StackPanel>
+                </RadioButton>
+            </StackPanel>
+            <TextBlock Style="{StaticResource Small}" Margin="0,10,10,0" Text="Имена папок видны всем, кто сидит за этим компьютером. Файл в папке ещё не зашифрован, пока программа его не заберёт. А забирает она, когда открыта и архив не заперт." />
+            <TextBlock Style="{StaticResource BoxError}" Margin="0,10,10,0" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <StackPanel Style="{StaticResource BoxButtons}" Visibility="{Binding IsOff, Converter={StaticResource Visible}}" Margin="0,16,6,-4">
+                <Button Style="{StaticResource FlatButton}" Content="Не надо" Command="{Binding CloseCommand}" />
+                <Button Style="{StaticResource FlatButton}" Content="Сделать папки" Command="{Binding TurnOnCommand}" />
+            </StackPanel>
+            <StackPanel Style="{StaticResource BoxButtons}" Visibility="{Binding IsOn, Converter={StaticResource Visible}}" Margin="0,16,6,-4">
+                <Button Style="{StaticResource FlatButton}" Content="Отключить" Command="{Binding TurnOffCommand}" />
+                <Button Style="{StaticResource FlatButton}" Content="Открыть папку" Command="{Binding OpenCommand}" />
+            </StackPanel>
+        </StackPanel>
+    </DataTemplate>
+
     <!-- Страховка от случайного удаления -->
     <DataTemplate DataType="{x:Type ui:InsuranceModel}">
         <StackPanel Width="440" Margin="24,18,14,18">

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MediaSafe.Files;
 using MediaSafe.Storage;
 using MediaSafe.Vault;
 
@@ -19,6 +20,9 @@ public sealed record ShipmentFile
     public long MessageId { get; set; }
 }
 
+/// <summary>Исходный файл из папки категории. Когда всё окажется в Telegram, программа уберёт его.</summary>
+public sealed record SourceFile(string Path, FileStamp Stamp);
+
 /// <summary>Отправка: части оригинала и карточка или одна карточка, если её просто исправили.</summary>
 public sealed record Shipment
 {
@@ -32,6 +36,9 @@ public sealed record Shipment
     public required DateTimeOffset Created { get; set; }
 
     public required ImmutableArray<ShipmentFile> Files { get; set; }
+
+    /// <summary>Null, если исходный файл трогать нельзя: его выбрали или перетащили в окно.</summary>
+    public SourceFile? Source { get; set; }
 
     [JsonIgnore] public long Size => Files.Sum(file => file.Size);
     [JsonIgnore] public long Sent => Files.Where(file => file.MessageId != 0).Sum(file => file.Size);

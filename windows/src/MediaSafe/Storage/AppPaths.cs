@@ -17,6 +17,9 @@ public sealed record AppPaths(string Home)
     /// <summary>Файлы, которые пользователь выбрал, а программа ещё не зашифровала.</summary>
     public string Import => Path.Combine(Home, "import.bin");
 
+    /// <summary>Какая папка на компьютере какой категории принадлежит.</summary>
+    public string Folders => Path.Combine(Home, "folders.bin");
+
     public string Queue => Path.Combine(Home, "queue");
     public string Cache => Path.Combine(Home, "cache");
     public string Account => Path.Combine(Home, "account");

@@ -262,6 +262,7 @@ public partial class ShellView
     private void OnSave(object sender, RoutedEventArgs e) => Model.Save([Of<ItemModel>(sender)]);
     private void OnDelete(object sender, RoutedEventArgs e) => Model.Delete([Of<ItemModel>(sender)]);
     private void OnAddCategory(object sender, RoutedEventArgs e) => Model.AddCategoryCommand.Execute(Of<PlaceRow>(sender));
+    private void OnOpenFolder(object sender, RoutedEventArgs e) => Model.OpenFolderCommand.Execute(Of<PlaceRow>(sender));
     private void OnRemoveGroup(object sender, RoutedEventArgs e) => Model.RemoveGroupCommand.Execute(Of<ArchiveRow>(sender));
     private void OnRenameCategory(object sender, RoutedEventArgs e) => Model.ChangeCategoryCommand.Execute(Of<CategoryRow>(sender));
     private void OnRemoveCategory(object sender, RoutedEventArgs e) => Model.RemoveCategoryCommand.Execute(Of<CategoryRow>(sender));

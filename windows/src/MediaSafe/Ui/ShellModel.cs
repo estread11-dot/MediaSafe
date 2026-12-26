@@ -287,7 +287,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         var current = Place is null ? null : engine.Catalog.Find(Place.ChatId);
         Title = words.Length > 0 ? "Поиск" : Place?.Title ?? "";
         About = words.Length > 0 ? $"Найдено: {shown.Count}" : shown.Count == 0 ? current?.Title ?? "" : $"{Words.Items(shown.Count)}, {Words.Size(shown.Sum(item => item.Card.Size))}";
-        Empty = shown.Count > 0 ? "" : words.Length > 0 ? "Ничего не нашлось" : current is null ? "" : !current.IsComplete ? "Читаю каталог…" : "Здесь пока пусто.\nПеретащите сюда фото, видео или любые другие файлы.";
+        Empty = shown.Count > 0 ? "" : words.Length > 0 ? "Ничего не нашлось" : current is null ? "" : !current.IsComplete ? "Читаю каталог…" : "Здесь пока пусто.\nПеретащите сюда фото, видео или любые другие файлы" + (engine.Options.Current.Folders is null ? "." : ",\nили положите их в папку на компьютере.");
         CanAttach = words.Length == 0 && Place is not null;
     }
 
@@ -736,6 +736,23 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         IsDrawerOpen = false;
         ask(new RecoveryModel(engine));
+    }
+
+    /// <summary>Папки на компьютере.</summary>
+    [RelayCommand]
+    private void OpenFolders()
+    {
+        IsDrawerOpen = false;
+        ask(new FoldersModel(engine, ask));
+    }
+
+    /// <summary>Открывает в Проводнике папку этой группы или категории, а если папок ещё нет, предлагает их завести.</summary>
+    [RelayCommand]
+    private void OpenFolder(PlaceRow? row)
+    {
+        var place = row ?? Place;
+        if (place is null || engine.Folders.PathOf(place.ChatId, (place as CategoryRow)?.Id ?? "") is not { } path) OpenFolders();
+        else Links.Folder(path);
     }
 
     /// <summary>Страховка от случайного удаления.</summary>

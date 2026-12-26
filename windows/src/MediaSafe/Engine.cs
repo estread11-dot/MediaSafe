@@ -59,6 +59,8 @@ public sealed class Engine
         Importer = new Importer(Keys, Packer, Twins, Outbox, new Ledger(paths.Import));
         Saver = new Saver(Originals);
         Reserve = new Reserve(Catalog, Account, Chats, Depot, Synchronizer, time);
+        Folders = new Folders(this, new FolderBook(paths.Folders), time);
+        Folders.Follow();
         Papers = new Wallpapers(Options, new PaperStore(paths.Papers, cipher), new Backgrounds(td, Account));
 
         Uploader.Posted += Synchronizer.Note;
@@ -72,6 +74,7 @@ public sealed class Engine
         Account.State.Changed += _ => looking.Ring();
         Account.Online.Changed += _ => looking.Ring();
         Options.Changed += _ => Task.Run(Cache.Trim).Watch("Кеш");
+        Options.Changed += _ => Folders?.Wake();
         Chats.AutoDeleteChanged += (chatId, seconds) =>
         {
             if (places.TryGetValue(chatId, out var known) && known is not null) Place(chatId, known with { AutoDelete = seconds });
@@ -110,6 +113,7 @@ public sealed class Engine
             }
         }
         looking.Ring();
+        Folders?.Wake();
     }
 
     public OptionsStore Options { get; }
@@ -130,6 +134,7 @@ public sealed class Engine
     public Saver Saver { get; }
     public Wallpapers Papers { get; }
     public Reserve Reserve { get; }
+    public Folders Folders { get; }
 
     /// <summary>Что известно о группе по последней сверке. Null, если пользователя в ней больше нет.</summary>
     public bool TryPlace(long chatId, out ChatInfo? info) => places.TryGetValue(chatId, out info);
@@ -152,6 +157,7 @@ public sealed class Engine
             Task.Run(() => Follow(stopping.Token)),
             Task.Run(() => FetchPapers(stopping.Token)),
             Task.Run(() => Reserve.Run(stopping.Token)),
+            Task.Run(() => Folders.Run(stopping.Token)),
             Task.Run(() => SaveCatalog(stopping.Token)));
     }
 
@@ -300,6 +306,8 @@ public sealed class Engine
             Synchronizer.Bury(item.Id, names);
         }).ConfigureAwait(false);
         // Пока удаляли, могло уйти что-то ещё. То, что уходит прямо сейчас, остановит сама отправка.
+        // Исходный файл из папки помечаем раньше, чем он пропадёт из очереди: иначе папка приняла бы его за новый.
+        foreach (var source in waiting.Select(shipment => shipment.Source).OfType<SourceFile>()) Folders.Discard(source);
         var left = waiting.Select(shipment => Outbox.Remove(shipment.Id)).OfType<Shipment>().ToList();
         var arrived = Catalog.Find(chatId)?.Files ?? archive.Files;
         var late = MessagesOf(left).Concat(names.Where(arrived.ContainsKey).Select(name => arrived[name])).Except(messages).ToList();

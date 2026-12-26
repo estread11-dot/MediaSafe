@@ -41,7 +41,12 @@ public sealed partial class MusicModel : ObservableObject, IDisposable
     private void Next() => Go(list[(At + 1) % list.Count]);
 
     [RelayCommand]
-    public void Toggle() => Player.Toggle();
+    public void Toggle()
+    {
+        Player.Toggle();
+        // Плеер сообщает о переменах, но о самой первой паузе мог и не успеть.
+        Item.IsPlaying = Player.IsPlaying;
+    }
 
     [RelayCommand]
     public void Close()

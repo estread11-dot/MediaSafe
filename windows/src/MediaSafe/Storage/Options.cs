@@ -49,6 +49,16 @@ public enum Repeat
     All,
 }
 
+/// <summary>Папки на компьютере: файл, который в них положили, сам шифруется и уходит в архив.</summary>
+public sealed record FolderOptions
+{
+    /// <summary>Главная папка. В ней лежат папки групп, а в них папки категорий.</summary>
+    public required string Root { get; set; }
+
+    /// <summary>Что делать с исходным файлом, когда он уже в Telegram: в Корзину или стереть совсем.</summary>
+    public bool Erase { get; set; }
+}
+
 /// <summary>
 /// Настройки, в которых нет ничего секретного. Группы, названия и ключи сюда не попадают.
 ///
@@ -80,6 +90,9 @@ public sealed record Options
 
     /// <summary>Пользователь подтвердил, что сохранил ключ восстановления в надёжном месте.</summary>
     public bool KeySaved { get; set; }
+
+    /// <summary>Папки на компьютере. Null, пока пользователь их не завёл.</summary>
+    public FolderOptions? Folders { get; set; }
 
     /// <summary>Пользователь отказался от страховки, и предлагать её больше не надо.</summary>
     public bool NoInsurance { get; set; }

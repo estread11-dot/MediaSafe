@@ -472,6 +472,7 @@
                 <Border.ContextMenu>
                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                         <MenuItem Header="Новая категория" ui:Look.Glyph="&#xE710;" Click="OnAddCategory" />
+                        <MenuItem Header="Открыть папку" ui:Look.Glyph="&#xE838;" Click="OnOpenFolder" />
                         <MenuItem Header="Убрать из программы" ui:Look.Glyph="&#xE711;" Click="OnRemoveGroup" />
                     </ContextMenu>
                 </Border.ContextMenu>
@@ -523,6 +524,7 @@
             <Border x:Name="Row" Height="40" Padding="30,0,14,0" Background="Transparent" Cursor="Hand" AutomationProperties.Name="{Binding Title}">
                 <Border.ContextMenu>
                     <ContextMenu x:Name="Menu" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                        <MenuItem Header="Открыть папку" ui:Look.Glyph="&#xE838;" Click="OnOpenFolder" />
                         <MenuItem Header="Название и значок" ui:Look.Glyph="&#xE70F;" Click="OnRenameCategory" IsEnabled="{Binding IsReal}" />
                         <MenuItem Header="Убрать категорию" ui:Look.Glyph="&#xE74D;" Click="OnRemoveCategory" IsEnabled="{Binding IsReal}" />
                     </ContextMenu>
@@ -623,6 +625,9 @@
                                     <DataTrigger Binding="{Binding Status.Action}" Value="Retry">
                                         <Setter Property="Content" Value="Попробовать снова" />
                                     </DataTrigger>
+                                    <DataTrigger Binding="{Binding Status.Action}" Value="Resume">
+                                        <Setter Property="Content" Value="Продолжить" />
+                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding Status.Action}" Value="Rescue">
                                         <Setter Property="Content" Value="Восстановить" />
                                     </DataTrigger>
@@ -679,6 +684,7 @@
                                 </Style>
                             </Button.Style>
                         </Button>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE838;" Command="{Binding OpenFolderCommand}" AutomationProperties.Name="Папка на компьютере" ToolTip="Папка на компьютере: положите в неё файлы, и они сами уйдут сюда" />
                         <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE787;" Command="{Binding OpenCalendarCommand}" AutomationProperties.Name="Календарь" ToolTip="Календарь: найти нужный день" />
                         <StackPanel VerticalAlignment="Center" Margin="20,0,8,0">
                             <TextBlock Style="{StaticResource Name}" Text="{Binding Title}" FontSize="15" />
@@ -863,6 +869,7 @@
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE902;" Content="Добавить группу" Command="{Binding AddGroupCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE710;" Content="Новая категория" Command="{Binding AddCategoryCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления" Command="{Binding SaveKeyCommand}" />
+                        <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE838;" Content="Папки на компьютере" Command="{Binding OpenFoldersCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xEA18;" Content="Страховка от удаления" Command="{Binding OpenInsuranceCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE890;" Content="Что видит Telegram" Command="{Binding ShowPrivacyCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE91B;" Content="Обои" Command="{Binding OpenGalleryCommand}" />

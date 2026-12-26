@@ -12,6 +12,8 @@ public static class Links
     /// <summary>Открывает папку и выделяет в ней файл, который сохранил пользователь.</summary>
     public static void Show(string path) => Start("explorer.exe", $"/select,\"{path}\"");
 
+    public static void Folder(string path) => Start("explorer.exe", $"\"{path}\"");
+
     private static void Start(string file, string arguments = "")
     {
         try

@@ -165,10 +165,13 @@ public sealed class PlayerTests : LabTests
         Assert.Equal(("Вечер", true, true), (music.Item.Title, music.Item.IsCurrent, music.Item.IsPlaying));
         await Until(() => music.Player.IsMoving, "песня играет");
         Assert.False(music.Player.KeepsAwake);
+        // Песня короткая. Пока проверяем паузу, пусть идёт по кругу.
+        music.Player.Repeat = Repeat.One;
 
         // Нажатие на ту же песню ставит её на паузу и снова включает.
         shell.OpenItemCommand.Execute(music.Item);
-        await Until(() => !music.Item.IsPlaying, "пауза");
+        for (var i = 0; i < 300 && music.Item.IsPlaying; i++) await Task.Delay(10);
+        Assert.True(!music.Item.IsPlaying, $"пауза: {music.Item.Title} {music.Player.Player.State} {music.Player.IsPlaying} {music.Player.Place:0.0} из {music.Player.Length:0.0} {music.Player.Error}");
         shell.OpenItemCommand.Execute(music.Item);
         await Until(() => music.Player.IsMoving, "снова играет");
 
@@ -177,6 +180,7 @@ public sealed class PlayerTests : LabTests
         await Until(() => !music.Player.IsPlaying, "музыка молчит");
         shell.CloseViewer();
         await Until(() => music.Player.IsMoving, "музыка продолжилась");
+        music.Player.Repeat = Repeat.Off;
 
         music.NextCommand.Execute(null);
         Assert.Equal("Ночь", music.Item.Title);

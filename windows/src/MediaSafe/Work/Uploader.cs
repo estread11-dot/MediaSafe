@@ -71,6 +71,9 @@ public sealed class Uploader(Outbox outbox, Account account, IDepot depot, Cache
     /// <summary>Файл появился в группе.</summary>
     public event Action<long, StoredFile>? Posted;
 
+    /// <summary>Материал ушёл целиком: у каждого файла есть номер сообщения.</summary>
+    public event Action<Shipment>? Finished;
+
     public UploadView View
     {
         get
@@ -208,6 +211,8 @@ public sealed class Uploader(Outbox outbox, Account account, IDepot depot, Cache
         // Отправленное сразу остаётся в кеше: это тот же самый шифротекст, скачивать его незачем.
         foreach (var file in shipment.Files)
             if (outbox.PathOf(shipment, file) is var path && File.Exists(path)) cache.Adopt(DocName.Parse(file.Name)!.Value, path);
+        // Сначала сообщаем, потом убираем из очереди: исходный файл в папке ни на миг не должен показаться новым.
+        Finished?.Invoke(shipment);
         outbox.Remove(shipment.Id);
         blocked.TryRemove(shipment.Id, out _);
     }

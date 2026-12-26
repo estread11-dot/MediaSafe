@@ -7,7 +7,7 @@ using MediaSafe.Work;
 
 namespace MediaSafe.Ui;
 
-public enum StatusAction { None, CancelImport, Retry, Rescue }
+public enum StatusAction { None, CancelImport, Retry, Rescue, Resume }
 
 /// <summary>Полоска над плитками: что программа делает сейчас.</summary>
 /// <param name="engine">Программа без окна.</param>
@@ -58,6 +58,10 @@ public sealed partial class StatusModel(Engine engine, Action<long> rescue) : Ob
                 UploadPhase.SignedOut => $"{Words.Files(shipments.Length)}. Нужно войти в Telegram.",
                 _ => Words.Files(shipments.Length),
             }, 100.0 * shipments.Sum(shipment => shipment.Sent) / Math.Max(1, shipments.Sum(shipment => shipment.Size)), trouble: view.Phase == UploadPhase.Broken);
+        else if (engine.Folders.IsPaused && engine.Options.Current.Folders is not null)
+            Show("Папки на паузе", "Новые файлы из них не шифруются.", 0, StatusAction.Resume);
+        else if (engine.Folders.IsRootMissing)
+            Show("Папок нет на месте", $"Не нахожу «{engine.Options.Current.Folders?.Root}». Если она на другом диске, подключите его.", 0, trouble: true);
         else if (sync is { IsBusy: true, Left: > 3 })
             Show("Читаю каталог", $"осталось {Words.Count(sync.Left, "запись", "записи", "записей")}", 100.0 * (sync.Total - sync.Left) / Math.Max(1, sync.Total));
         else Show("", "", 0);
@@ -77,7 +81,13 @@ public sealed partial class StatusModel(Engine engine, Action<long> rescue) : Ob
     [RelayCommand]
     private void Act()
     {
-        if (Action == StatusAction.CancelImport) engine.Importer.Cancel().Watch("Отмена");
+        if (Action == StatusAction.CancelImport)
+        {
+            // Из папок отменённое тут же вернулось бы в работу.
+            if (engine.Options.Current.Folders is not null) engine.Folders.Pause(true);
+            engine.Importer.Cancel().Watch("Отмена");
+        }
+        else if (Action == StatusAction.Resume) engine.Folders.Pause(false);
         else if (Action == StatusAction.Retry) engine.Uploader.Retry();
         else if (Action == StatusAction.Rescue && broken != 0) rescue(broken);
     }
