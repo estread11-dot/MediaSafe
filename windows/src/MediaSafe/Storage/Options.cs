@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MediaSafe.Papers;
 
 namespace MediaSafe.Storage;
 
@@ -13,6 +14,18 @@ public enum ThemeChoice
 }
 
 public enum SortBy { Date, Name, Type, Size }
+
+/// <summary>Как показывать материалы.</summary>
+public enum ShelfView
+{
+    /// <summary>Лента, как в чате Telegram: новое внизу.</summary>
+    Feed,
+
+    /// <summary>Галерея: плитки с миниатюрами.</summary>
+    Tiles,
+
+    List,
+}
 
 /// <summary>
 /// Настройки, в которых нет ничего секретного. Группы, названия и ключи сюда не попадают.
@@ -32,7 +45,7 @@ public sealed record Options
     /// <summary>Через сколько минут без дела запирать архив. Ноль — не запирать.</summary>
     public int LockAfterMinutes { get; set; } = 15;
 
-    public bool ShowAsList { get; set; }
+    public ShelfView View { get; set; }
     public SortBy Sort { get; set; }
     public bool SortBackwards { get; set; }
 
@@ -44,6 +57,12 @@ public sealed record Options
 
     /// <summary>Окно не попадает на снимки экрана и к тем, кому показывают экран.</summary>
     public bool HideOnShots { get; set; }
+
+    /// <summary>Фон светлой темы. Null — обычный.</summary>
+    public Paper? LightPaper { get; set; }
+
+    /// <summary>Фон тёмной темы. Null — обычный.</summary>
+    public Paper? DarkPaper { get; set; }
 
     /// <summary>Архив целиком сверяли с группой в последний раз.</summary>
     public DateTimeOffset CheckedAt { get; set; }

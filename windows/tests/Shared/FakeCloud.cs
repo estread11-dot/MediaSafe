@@ -28,6 +28,9 @@ public sealed class FakeChat
     /// <summary>Через сколько секунд сообщения стираются сами. Ноль — никогда.</summary>
     public int AutoDelete { get; set; }
 
+    /// <summary>Логотип группы, JPEG.</summary>
+    public byte[]? Photo { get; set; }
+
     /// <summary>Номер последнего сообщения. В каждой группе они считаются отдельно.</summary>
     public long Last { get; set; } = 1000;
 
@@ -89,6 +92,9 @@ public sealed class FakeCloud
     /// <summary>Сколько идёт скачивание куска.</summary>
     public TimeSpan DownloadTime { get; set; }
     public DateTimeOffset Now => time.GetUtcNow();
+
+    /// <summary>Обои, которые предлагает сервер.</summary>
+    public List<FakePaper> Papers { get; } = [];
 
     /// <summary>Сколько байт каждого файла уже на сервере. Повторная отправка продолжает с этого места.</summary>
     public ConcurrentDictionary<string, long> Parts { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -154,6 +160,7 @@ public interface ISchemeCheck
 public sealed class FakeTdlib : ITdTransport
 {
     private const string Ok = """{"@type":"ok"}""";
+    private const int FirstPaperFile = 2_000_000, FirstFaceFile = 3_000_000;
 
     private readonly FakeCloud cloud;
     private readonly ISchemeCheck? check;
@@ -170,6 +177,9 @@ public sealed class FakeTdlib : ITdTransport
     private readonly Dictionary<long, long> arrived = [];
     private long lastTemporary;
     private int lastFile;
+
+    /// <summary>Папка, которую программа отвела под скачанное.</summary>
+    private string work = "";
     private volatile int client;
     private volatile bool dead;
     private volatile string state = "authorizationStateWaitTdlibParameters";
@@ -228,7 +238,7 @@ public sealed class FakeTdlib : ITdTransport
         using var document = JsonDocument.Parse(request);
         var message = document.RootElement.Clone();
         // Без связи TDLib не отказывает, а молча ждёт, когда она появится.
-        if (!dead && !cloud.Online && message.Type() is "searchChatMessages" or "downloadFile" or "deleteMessages" or "getMessages" or "createNewSupergroupChat")
+        if (!dead && !cloud.Online && message.Type() is "searchChatMessages" or "downloadFile" or "deleteMessages" or "getMessages" or "createNewSupergroupChat" or "getInstalledBackgrounds" or "searchBackground")
         {
             postponed.Enqueue(request);
             return;
@@ -262,6 +272,7 @@ public sealed class FakeTdlib : ITdTransport
                 SetState(state);
                 return "";
             case "setTdlibParameters":
+                work = message.Str("files_directory");
                 Update(Td.Make("updateOption", ("name", "unix_time"), ("value", Td.Make("optionValueInteger", ("value", Td.Int64(cloud.Now.ToUnixTimeSeconds()))))));
                 SetOnline(cloud.Online);
                 SetState(cloud.SignedIn ? "authorizationStateReady" : "authorizationStateWaitPhoneNumber");
@@ -335,16 +346,61 @@ public sealed class FakeTdlib : ITdTransport
                 foreach (var id in ids) cloud.Delete(home, id);
                 Tell(null, Td.Make("updateDeleteMessages", ("chat_id", home.ChatId), ("message_ids", new JsonArray([.. ids.Select(id => (JsonNode)id)])), ("is_permanent", true), ("from_cache", false)));
                 return Ok;
+            case "getInstalledBackgrounds":
+                return Td.Make("backgrounds", ("backgrounds", new JsonArray([.. cloud.Papers.Where(paper => paper.Listed).Select(Background)]))).Text();
+            case "searchBackground":
+                return cloud.Papers.FirstOrDefault(paper => paper.Name == message.Str("name")) is { } paper ? Background(paper).Text() : Error(400, "WALLPAPER_INVALID");
+            case "downloadFile" when message.Int("file_id") >= FirstFaceFile:
+                return DownloadFace(message.Int("file_id"));
+            case "downloadFile" when message.Int("file_id") >= FirstPaperFile:
+                return DownloadPaper(message.Int("file_id"));
             case "downloadFile":
                 return Download(message);
             case "readFilePart":
                 return ReadPart(message);
             case "deleteFile":
                 downloaded.TryRemove(message.Int("file_id"), out _);
+                foreach (var shelf in new[] { "wallpapers", "faces" })
+                    if (Path.Combine(work, shelf, message.Int("file_id").ToString()) is var copy && File.Exists(copy)) File.Delete(copy);
                 return Ok;
             default:
                 return Ok;
         }
+    }
+
+    private JsonObject Background(FakePaper paper)
+    {
+        var number = cloud.Papers.IndexOf(paper);
+        var fill = paper.Colors switch
+        {
+            [var one] => Td.Make("backgroundFillSolid", ("color", one)),
+            [var top, var bottom] => Td.Make("backgroundFillGradient", ("top_color", top), ("bottom_color", bottom), ("rotation_angle", paper.Angle)),
+            var many => Td.Make("backgroundFillFreeformGradient", ("colors", new JsonArray([.. many.Select(color => (JsonNode)color)]))),
+        };
+        return Td.Make("background", ("id", Td.Int64(5_000_000_000_000 + number)), ("is_default", paper.Default), ("is_dark", paper.Dark), ("name", paper.Name),
+            ("document", paper.Content.Length == 0 ? null : Td.Make("document", ("file_name", "pattern.tgv"), ("mime_type", paper.IsPattern ? "application/x-tgwallpattern" : "image/jpeg"),
+                ("thumbnail", paper.Small.Length == 0 ? null : Td.Make("thumbnail", ("format", Td.Make("thumbnailFormatPng")), ("width", 155), ("height", 320), ("file", PaperFile(number, small: true)))),
+                ("document", PaperFile(number, small: false)))),
+            ("type", paper.Content.Length == 0 ? Td.Make("backgroundTypeFill", ("fill", fill))
+                : paper.IsPattern ? Td.Make("backgroundTypePattern", ("fill", fill), ("intensity", paper.Intensity), ("is_inverted", paper.Inverted), ("is_moving", false))
+                : Td.Make("backgroundTypeWallpaper", ("is_blurred", paper.Blurred), ("is_moving", false))));
+    }
+
+    /// <summary>Номера файлов у обоев свои, чтобы не путались с материалами.</summary>
+    private JsonObject PaperFile(int number, bool small, string path = "")
+    {
+        var size = small ? cloud.Papers[number].Small.Length : cloud.Papers[number].Content.Length;
+        return Td.Make("file", ("id", FirstPaperFile + number * 2 + (small ? 1 : 0)), ("size", size),
+            ("local", Td.Make("localFile", ("path", path), ("can_be_downloaded", true), ("is_downloading_completed", path.Length > 0), ("downloaded_size", path.Length > 0 ? size : 0))));
+    }
+
+    private string DownloadPaper(int file)
+    {
+        var (number, small) = ((file - FirstPaperFile) / 2, file % 2 == 1);
+        if (number >= cloud.Papers.Count) return Error(400, "Invalid file identifier");
+        var path = Path.Combine(Directory.CreateDirectory(Path.Combine(work, "wallpapers")).FullName, file.ToString());
+        File.WriteAllBytes(path, small ? cloud.Papers[number].Small : cloud.Papers[number].Content);
+        return PaperFile(number, small, path).Text();
     }
 
     private string SignIn()
@@ -503,7 +559,30 @@ public sealed class FakeTdlib : ITdTransport
     }
 
     private static JsonObject Chat(FakeChat chat) => Td.Make("chat", ("id", chat.ChatId), ("title", chat.Title), ("permissions", Td.Make("chatPermissions", ("can_send_documents", true))), ("message_auto_delete_time", chat.AutoDelete),
-        ("type", Td.Make("chatTypeSupergroup", ("supergroup_id", chat.Number), ("is_channel", chat.Channel))));
+        ("type", Td.Make("chatTypeSupergroup", ("supergroup_id", chat.Number), ("is_channel", chat.Channel))), ("photo", Face(chat)));
+
+    /// <summary>Логотип группы, каким его описывает TDLib.</summary>
+    private static JsonObject? Face(FakeChat chat, string path = "") => chat.Photo is not { } photo ? null : Td.Make("chatPhotoInfo", ("small", FaceFile(chat, photo, path)), ("big", FaceFile(chat, photo, path)));
+
+    private static JsonObject FaceFile(FakeChat chat, byte[] photo, string path) => Td.Make("file", ("id", FirstFaceFile + (int)(chat.Number % 1_000_000)), ("size", photo.Length),
+        ("local", Td.Make("localFile", ("path", path), ("can_be_downloaded", true), ("is_downloading_completed", path.Length > 0), ("downloaded_size", path.Length > 0 ? photo.Length : 0))),
+        ("remote", Td.Make("remoteFile", ("unique_id", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(photo))[..16]))));
+
+    private string DownloadFace(int file)
+    {
+        var chat = Known().First(chat => FirstFaceFile + (int)(chat.Number % 1_000_000) == file);
+        var path = Path.Combine(Directory.CreateDirectory(Path.Combine(work, "faces")).FullName, file.ToString());
+        File.WriteAllBytes(path, chat.Photo!);
+        return FaceFile(chat, chat.Photo!, path).Text();
+    }
+
+    /// <summary>Хозяин группы сменил логотип в самом Telegram.</summary>
+    public void SetPhoto(FakeChat chat, byte[]? photo)
+    {
+        chat.Photo = photo;
+        cloud.Save();
+        Tell(null, Td.Make("updateChatPhoto", ("chat_id", chat.ChatId), ("photo", Face(chat))));
+    }
 
     private static JsonObject Supergroup(FakeChat chat) => Td.Make("supergroup", ("id", chat.Number), ("status", Td.Make(chat.Status)), ("member_count", chat.Members), ("is_channel", chat.Channel),
         ("usernames", chat.Address.Length == 0 ? null : Td.Make("usernames", ("active_usernames", new JsonArray(chat.Address)))));

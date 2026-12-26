@@ -177,7 +177,7 @@ public partial class MainWindow
     /// <summary>Нажатие мимо окошка закрывает его, как в Telegram. Но если там уже что-то набрали, это было бы обидно.</summary>
     private void OnVeilClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource == Veil && model.Dialog is { IsBusy: false } dialog and (NoteModel or QuestionModel or OptionsModel or PrivacyModel or MoveModel)) dialog.Close();
+        if (e.OriginalSource == Veil && model.Dialog is { IsBusy: false } dialog and (NoteModel or QuestionModel or OptionsModel or PrivacyModel or MoveModel or CalendarModel or PaperGalleryModel)) dialog.Close();
     }
 
     /// <summary>Делает заголовок окна того же цвета, что и всё остальное. Работает в Windows 11.</summary>

@@ -26,6 +26,12 @@ public sealed record Archive
     public required string Title { get; set; }
     public bool IsChannel { get; set; }
 
+    /// <summary>Логотип группы из Telegram, JPEG в base64. Пустой, если его нет.</summary>
+    public string Face { get; set; } = "";
+
+    /// <summary>По этой метке видно, что логотип сменили.</summary>
+    public string FaceKey { get; set; } = "";
+
     /// <summary>Материалы по их номерам.</summary>
     public ImmutableDictionary<string, Held<ItemCard>> Items { get; set; } = ImmutableDictionary<string, Held<ItemCard>>.Empty;
 
@@ -54,6 +60,17 @@ public sealed record Archive
 
     /// <summary>Все части оригинала на месте, его можно открыть.</summary>
     public bool HasOriginal(ItemCard item) => Enumerable.Range(0, item.Parts).All(part => Files.ContainsKey(DocName.Data(item.Id, part).ToString()));
+
+    /// <summary>
+    /// Первая версия программы не записывала день добавления, а после правки его уже не узнать. Зато он известен
+    /// самому Telegram: в этот день пришла первая часть оригинала.
+    /// </summary>
+    public Archive Dated(IReadOnlyDictionary<string, DateTimeOffset> arrived)
+    {
+        var fixes = Items.Where(item => item.Value.Card is { Added: null, Rev: > 1 } && arrived.ContainsKey(item.Key))
+            .Select(item => KeyValuePair.Create(item.Key, item.Value with { Card = item.Value.Card with { Added = arrived[item.Key] } })).ToList();
+        return fixes.Count == 0 ? this : this with { Items = Items.SetItems(fixes) };
+    }
 
     /// <summary>Учитывает карточку, если она новее известной.</summary>
     public Archive With(Card card, string file) => card switch

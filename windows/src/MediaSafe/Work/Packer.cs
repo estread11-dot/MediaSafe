@@ -91,7 +91,7 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
                 var now = serverNow();
                 var item = new ItemCard
                 {
-                    Id = id, At = now, Name = draft.Name, Type = facts.Type, Mime = facts.Mime, Size = size, Parts = parts, Part = partSize,
+                    Id = id, At = now, Added = now, Name = draft.Name, Type = facts.Type, Mime = facts.Mime, Size = size, Parts = parts, Part = partSize,
                     Created = draft.Created ?? facts.Taken ?? Oldest(path), Category = draft.Category, Comment = draft.Comment,
                     Width = facts.Width, Height = facts.Height, Seconds = facts.Seconds, Print = mark, Thumb = facts.Thumb.Length,
                 };
@@ -119,7 +119,7 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
     /// <summary>Отправляет исправленную карточку: новое название, категорию или комментарий.</summary>
     /// <param name="chatId">Группа.</param>
     /// <param name="card">Карточка с новыми полями. Номер правки программа увеличит сама.</param>
-    /// <param name="thumb">Миниатюра: у исправленной карточки она прежняя.</param>
+    /// <param name="thumb">Миниатюра или картинка категории: у исправленной карточки она прежняя.</param>
     public void Send(long chatId, Card card, byte[] thumb)
     {
         using var key = keys.Lease() ?? throw new InvalidOperationException("Архив заперт");
@@ -129,12 +129,14 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
         var known = catalog.Find(chatId);
         var rev = card switch
         {
-            ItemCard item => known?.Items.GetValueOrDefault(item.Id)?.Card.Rev ?? 0,
-            CategoryCard category => known?.Categories.GetValueOrDefault(category.Id)?.Card.Rev ?? 0,
+            ItemCard => known?.Items.GetValueOrDefault(card.Id)?.Card.Rev ?? 0,
+            CategoryCard => known?.Categories.GetValueOrDefault(card.Id)?.Card.Rev ?? 0,
             _ => 0,
         };
+        // День добавления от правки меняться не должен, даже если прежняя карточка его не хранила.
+        if (card is ItemCard item) card = item with { Added = item.AddedAt, Thumb = thumb.Length };
+        if (card is CategoryCard category) card = category with { Thumb = thumb.Length };
         card = card with { Rev = rev + 1, At = now };
-        if (card is ItemCard edited) card = edited with { Thumb = thumb.Length };
         var file = Seal(place, name, card, thumb, key);
         outbox.Accept(new Shipment { Id = name.Id, ChatId = chatId, About = card.Id, Created = now, Files = [file] });
         catalog.Change(chatId, archive => archive.With(card, name.ToString()));

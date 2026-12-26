@@ -67,13 +67,37 @@ public static class Words
         return moment.ToLocalTime().ToString(day.Year == today.Year ? "d MMMM, HH:mm" : "d MMMM yyyy, HH:mm", Russian);
     }
 
-    /// <summary>Заголовок над плитками: «Декабрь», а для прошлых лет ещё и год.</summary>
-    public static string Month(DateTime day, DateTime today)
+    /// <summary>Дата в ленте: «26 декабря», а для прошлых лет ещё и год.</summary>
+    public static string Day(DateTime day, DateTime today) => day.ToString(day.Year == today.Year ? "d MMMM" : "d MMMM yyyy", Russian);
+
+    /// <summary>
+    /// Понимает день, как бы его ни написали: «2 января», «2 января 2027», «2.01», «02.01.2027». Год без
+    /// указания — тот, в котором этот день был в последний раз.
+    /// </summary>
+    public static DateTime? ParseDay(string text, DateTime today) => ParseDay(text, today, out _);
+
+    /// <param name="text">Что написали.</param>
+    /// <param name="today">Сегодня.</param>
+    /// <param name="anyYear">Год не назвали.</param>
+    public static DateTime? ParseDay(string text, DateTime today, out bool anyYear)
     {
-        var name = Russian.DateTimeFormat.GetMonthName(day.Month);
-        name = char.ToUpper(name[0], Russian) + name[1..];
-        return day.Year == today.Year ? name : $"{name} {day.Year}";
+        anyYear = false;
+        text = Plain(text).Trim().TrimEnd('.').Replace(" года", "").Replace(" г.", "").Replace(" г", "");
+        if (DateTime.TryParseExact(text, ["d.M.yyyy", "d.M.yy", "d MMMM yyyy", "yyyy-M-d"], Russian, DateTimeStyles.AllowInnerWhite, out var whole)) return whole;
+        // Високосный год взят, чтобы понималось и «29 февраля».
+        if (!DateTime.TryParseExact(text + " 2000", ["d.M yyyy", "d MMMM yyyy"], Russian, DateTimeStyles.AllowInnerWhite, out var day)) return null;
+        anyYear = true;
+        for (var year = today.Year; year > today.Year - 5; year--)
+            if (day.Day <= DateTime.DaysInMonth(year, day.Month) && new DateTime(year, day.Month, day.Day) is var past && past <= today) return past;
+        return null;
     }
+
+    /// <summary>Заголовок над плитками: «Декабрь», а для прошлых лет ещё и год.</summary>
+    public static string Month(DateTime day, DateTime today) => day.Year == today.Year ? Named(day.Month) : MonthAndYear(day);
+
+    public static string MonthAndYear(DateTime day) => $"{Named(day.Month)} {day.Year}";
+
+    private static string Named(int month) => Russian.DateTimeFormat.GetMonthName(month) is var name ? char.ToUpper(name[0], Russian) + name[1..] : "";
 
     /// <summary>Дата в списке: «26.12.2026».</summary>
     public static string Date(DateTimeOffset moment) => moment.ToLocalTime().ToString("dd.MM.yyyy", Russian);

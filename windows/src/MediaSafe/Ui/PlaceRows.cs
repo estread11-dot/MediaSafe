@@ -6,10 +6,9 @@ namespace MediaSafe.Ui;
 /// <summary>Строка слева: группа, её категория или предложение добавить новую.</summary>
 public abstract partial class PlaceRow(long chatId) : ObservableObject
 {
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(Initial))] private string title = "";
+    [ObservableProperty] private string title = "";
     [ObservableProperty] private string count = "";
-
-    public string Initial => Glyphs.Initial(Title);
+    [ObservableProperty] private Emblem? emblem;
 
     public long ChatId { get; } = chatId;
 }
@@ -23,8 +22,6 @@ public sealed partial class ArchiveRow(long chatId) : PlaceRow(chatId)
 
     /// <summary>Сколько файлов ещё не отправлено.</summary>
     [ObservableProperty] private string badge = "";
-
-    public Brush Circle { get; } = Glyphs.Circle(chatId);
 }
 
 /// <summary>Категория. Пустой номер означает «без категории».</summary>
@@ -32,7 +29,9 @@ public sealed partial class CategoryRow(long chatId, string id) : PlaceRow(chatI
 {
     public string Id { get; } = id;
     public bool IsReal => Id.Length > 0;
-    public Brush Circle { get; } = id.Length == 0 ? new SolidColorBrush(Color.FromRgb(0xA9, 0xB4, 0xBD)) : Glyphs.Circle(id);
+
+    /// <summary>Цвет «пузырька», пока у категории нет своего значка.</summary>
+    public Brush Fill { get; } = id.Length == 0 ? Glyphs.Plain : Glyphs.Circle(id);
 }
 
 public sealed class NewCategoryRow(long chatId) : PlaceRow(chatId);

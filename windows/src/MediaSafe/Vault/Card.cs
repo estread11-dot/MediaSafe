@@ -43,6 +43,14 @@ public sealed record ItemCard : Card
     /// <summary>Когда снято или создано.</summary>
     public DateTimeOffset Created { get; set; }
 
+    /// <summary>
+    /// Когда материал добавили в архив. От правок не меняется. У карточек первой версии программы этого поля
+    /// нет, но пока их не правили, оно совпадает с <see cref="Card.At"/>.
+    /// </summary>
+    public DateTimeOffset? Added { get; set; }
+
+    [JsonIgnore] public DateTimeOffset AddedAt => Added ?? At;
+
     /// <summary>Номер категории. Пустой, если материал ни в одной не лежит.</summary>
     public string Category { get; set; } = "";
 
@@ -64,6 +72,12 @@ public sealed record CategoryCard : Card
     public string Kind { get; set; } = "category";
     public required string Name { get; set; }
     public int Order { get; set; }
+
+    /// <summary>Эмодзи на кружке категории.</summary>
+    public string? Icon { get; set; }
+
+    /// <summary>Сколько байт занимает картинка категории. Она лежит в карточке там же, где у материала миниатюра.</summary>
+    public int Thumb { get; set; }
 
     /// <summary>Категорию удалили. Её материалы остаются в архиве без категории.</summary>
     public bool Gone { get; set; }
@@ -98,7 +112,7 @@ public static class CardFile
         var json = card switch
         {
             ItemCard item => JsonSerializer.SerializeToUtf8Bytes(item with { Thumb = thumb.Length }, CardJson.Relaxed.ItemCard),
-            CategoryCard category => JsonSerializer.SerializeToUtf8Bytes(category, CardJson.Relaxed.CategoryCard),
+            CategoryCard category => JsonSerializer.SerializeToUtf8Bytes(category with { Thumb = thumb.Length }, CardJson.Relaxed.CategoryCard),
             _ => throw new ArgumentException("Незнакомая карточка", nameof(card)),
         };
         var size = 4 + json.Length + thumb.Length;
@@ -127,13 +141,14 @@ public static class CardFile
             switch (document.RootElement.TryGetProperty("kind", out var kind) ? kind.GetString() : null)
             {
                 case "item" when JsonSerializer.Deserialize(json, CardJson.Relaxed.ItemCard) is { } item:
-                    var thumb = item.Thumb > 0 && item.Thumb <= plain.Length - 4 - length ? plain.AsSpan(4 + length, item.Thumb).ToArray() : [];
-                    return (item, thumb);
+                    return (item, Picture(item.Thumb));
                 case "category" when JsonSerializer.Deserialize(json, CardJson.Relaxed.CategoryCard) is { } category:
-                    return (category, []);
+                    return (category, Picture(category.Thumb));
                 default:
                     return null;
             }
+
+            byte[] Picture(int size) => size > 0 && size <= plain.Length - 4 - length ? plain.AsSpan(4 + length, size).ToArray() : [];
         }
         catch (JsonException)
         {

@@ -27,7 +27,7 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
     private BitmapSource? picture;
     private string spoken = "";
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(Name), nameof(Caption), nameof(Comment), nameof(Length), nameof(About), nameof(Hint), nameof(Date), nameof(Size), nameof(IsMedia))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(Name), nameof(Caption), nameof(Comment), nameof(Length), nameof(About), nameof(Hint), nameof(Date), nameof(Size), nameof(IsMedia), nameof(Title), nameof(Detail))]
     private ItemCard card = null!;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(About))] private string category = "";
@@ -56,6 +56,20 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
     public string Hint => Card.Comment.Length > 0 ? $"{Card.Name}\n{Card.Comment}" : Card.Name;
     public bool IsMedia => Card.Type != ItemType.File;
     public bool HasThumb => Card.Thumb > 0;
+
+    /// <summary>В ленте показывается картинкой.</summary>
+    public bool IsVisual => HasThumb && Card.Type is ItemType.Photo or ItemType.Video;
+
+    /// <summary>Ширина к высоте.</summary>
+    public double Ratio => Card is { Width: > 0, Height: > 0 } ? (double)Card.Width / Card.Height : 4.0 / 3;
+
+    /// <summary>Когда материал добавили, по часам этого компьютера.</summary>
+    public DateTime Added { get; private set; }
+
+    /// <summary>Название в ленте. У песни расширение ни к чему.</summary>
+    public string Title => Card.Comment.Length > 0 ? Caption : Card.Type == ItemType.Audio ? Path.GetFileNameWithoutExtension(Card.Name) : Card.Name;
+
+    public string Detail => Length.Length > 0 ? $"{Length}, {Size}" : Size;
     public bool IsWaiting => State is not ItemState.Stored;
 
     public string Mark => State switch
@@ -91,6 +105,7 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
         {
             // Миниатюра у исправленной карточки прежняя, а вот заново запросить её надо по новому имени.
             File = held.File;
+            Added = held.Card.AddedAt.ToLocalTime().DateTime;
             Card = held.Card;
             spoken = "";
         }
@@ -101,10 +116,13 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
         }
     }
 
+    /// <summary>Добавлен или снят в этот день.</summary>
+    public bool IsFrom(DateTime day, bool anyYear) => new[] { Added, Card.Created.ToLocalTime().DateTime }.Any(moment => anyYear ? (moment.Day, moment.Month) == (day.Day, day.Month) : moment.Date == day);
+
     /// <summary>Есть ли все эти слова в названии, комментарии, категории или дате.</summary>
-    public bool Has(string[] words, DateTime today)
+    public bool Has(IReadOnlyList<string> words, DateTime today)
     {
-        if (spoken.Length == 0) spoken = Words.Plain($"{Card.Name}\n{Card.Comment}\n{Category}\n{Kind}\n{Words.Spoken(Card.Created, today)}");
+        if (spoken.Length == 0) spoken = Words.Plain($"{Card.Name}\n{Card.Comment}\n{Category}\n{Kind}\n{Words.Spoken(Card.Created, today)}\n{Words.Spoken(Card.AddedAt, today)}");
         return words.All(word => spoken.Contains(word));
     }
 }

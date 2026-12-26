@@ -20,6 +20,10 @@ public sealed record AppPaths(string Home)
     public string Queue => Path.Combine(Home, "queue");
     public string Cache => Path.Combine(Home, "cache");
     public string Account => Path.Combine(Home, "account");
+
+    /// <summary>Обои окна.</summary>
+    public string Papers => Path.Combine(Home, "papers");
+
     public string Errors => Path.Combine(Home, "errors.log");
 
     public static AppPaths Default { get; } = new(

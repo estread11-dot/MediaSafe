@@ -28,6 +28,9 @@ public static class Glyphs
 
     public static Brush Circle(long id) => Circles[(int)(Math.Abs(id) % Circles.Length)];
 
+    /// <summary>У материалов без категории кружок серый.</summary>
+    public static Brush Plain { get; } = Fade("#B6C0C8", "#97A3AD");
+
     /// <summary>Номер категории случайный, а цвет по нему всегда один и тот же.</summary>
     public static Brush Circle(string id) => Circles[id.Sum(letter => letter) % Circles.Length];
 

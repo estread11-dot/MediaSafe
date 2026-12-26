@@ -1,6 +1,7 @@
 using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using MediaSafe.Papers;
 using MediaSafe.Storage;
 using MediaSafe.Telegram;
 using QRCoder;
@@ -23,14 +24,16 @@ public sealed record LockChoice(int Minutes)
 public sealed partial class OptionsModel : DialogModel
 {
     private readonly Engine engine;
+    private readonly Themes themes;
     private readonly Action<DialogModel> ask;
     private bool isMeasuring;
 
     [ObservableProperty] private string cacheUsed = "";
+    [ObservableProperty] private PaperView? paper;
 
-    public OptionsModel(Engine engine, Action<DialogModel> ask)
+    public OptionsModel(Engine engine, Themes themes, Action<DialogModel> ask)
     {
-        (this.engine, this.ask) = (engine, ask);
+        (this.engine, this.themes, this.ask) = (engine, themes, ask);
         CacheChoices = With([.. new[] { 200L << 20, 1L << 30, 5L << 30, 10L << 30, 25L << 30, 50L << 30, 100L << 30 }.Select(bytes => new CacheChoice(bytes))], new CacheChoice(engine.Options.Current.CacheLimit), choice => choice.Bytes);
         LockChoices = With([.. new[] { 1, 5, 15, 30, 60, 0 }.Select(minutes => new LockChoice(minutes))], new LockChoice(engine.Options.Current.LockAfterMinutes), choice => choice.Minutes);
         Refresh();
@@ -57,7 +60,11 @@ public sealed partial class OptionsModel : DialogModel
     public ThemeChoice Theme
     {
         get => engine.Options.Current.Theme;
-        set => engine.Options.Update(options => options with { Theme = value });
+        set
+        {
+            engine.Options.Update(options => options with { Theme = value });
+            Paper = engine.Papers.Current(themes.IsDark);
+        }
     }
 
     /// <summary>Окно не видно на снимках экрана и тем, кому показывают экран.</summary>
@@ -75,6 +82,7 @@ public sealed partial class OptionsModel : DialogModel
 
     public override void Refresh()
     {
+        Paper = engine.Papers.Current(themes.IsDark);
         if (isMeasuring) return;
         isMeasuring = true;
         Measure().Watch("Размер кеша");
@@ -89,6 +97,18 @@ public sealed partial class OptionsModel : DialogModel
     [RelayCommand]
     private void ClearCache() => ask(new QuestionModel("Очистить кеш?",
         "С этого компьютера сотрутся зашифрованные копии. В Telegram всё останется, и материалы скачаются снова, когда понадобятся.", "Очистить", () => Task.Run(engine.Cache.Clear)));
+
+    [RelayCommand]
+    private void OpenGallery() => ask(new PaperGalleryModel(engine, themes, ask));
+
+    /// <summary>Сразу к выбору картинки на компьютере, минуя галерею.</summary>
+    [RelayCommand]
+    private async Task ChoosePicture()
+    {
+        var gallery = new PaperGalleryModel(engine, themes, ask);
+        await gallery.ChooseFileCommand.ExecuteAsync(null);
+        Error = gallery.Error;
+    }
 
     [RelayCommand]
     private void ChangePassword() => ask(new PasswordModel(engine));

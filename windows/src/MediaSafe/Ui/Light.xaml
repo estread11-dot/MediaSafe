@@ -27,9 +27,11 @@
     <SolidColorBrush x:Key="Green" Color="#35A765" />
     <SolidColorBrush x:Key="WarnSoft" Color="#FFF4DB" />
     <SolidColorBrush x:Key="WarnText" Color="#8A5A00" />
-    <SolidColorBrush x:Key="BubbleOut" Color="#E7F6FF" />
+    <SolidColorBrush x:Key="BubbleOut" Color="#EFFDDE" />
     <SolidColorBrush x:Key="BubbleIn" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="BubbleSub" Color="#5C97BD" />
+    <SolidColorBrush x:Key="BubbleSub" Color="#5AA653" />
+    <SolidColorBrush x:Key="BubbleAccent" Color="#5FBE67" />
+    <SolidColorBrush x:Key="FoundBack" Color="#4D40A7E3" />
     <SolidColorBrush x:Key="NoticeTitle" Color="#C9621B" />
     <SolidColorBrush x:Key="Service" Color="#80416E8C" />
     <SolidColorBrush x:Key="ServiceOver" Color="#99365F7B" />

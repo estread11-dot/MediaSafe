@@ -5,23 +5,53 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace MediaSafe.Ui;
 
 public partial class ShellView
 {
+    private static readonly TimeSpan DayRest = TimeSpan.FromSeconds(1.4);
+
+    /// <summary>Столько точек сверху остаётся над найденным сообщением: там плавает дата.</summary>
+    private const double Above = 44;
+
+    private readonly DispatcherTimer resting;
+    private ScrollViewer? scroll;
+
+    /// <summary>Лента стоит в самом низу и должна там оставаться, когда приходит новое.</summary>
+    private bool isAtBottom = true;
+
     public ShellView()
     {
         InitializeComponent();
+        resting = new DispatcherTimer(DayRest, DispatcherPriority.Background, (_, _) => HideDay(), Dispatcher);
+        resting.Stop();
         DataContextChanged += (_, change) =>
         {
-            if (change.OldValue is ShellModel old) old.PropertyChanged -= OnModelChanged;
-            if (change.NewValue is ShellModel model) model.PropertyChanged += OnModelChanged;
+            if (change.OldValue is ShellModel old) Leave(old);
+            if (change.NewValue is ShellModel model) Follow(model);
         };
+        Loaded += (_, _) => FollowScroll();
         Unloaded += (_, _) =>
         {
-            if (DataContext is ShellModel model) model.PropertyChanged -= OnModelChanged;
+            resting.Stop();
+            if (DataContext is ShellModel model) Leave(model);
         };
+    }
+
+    private void Follow(ShellModel model)
+    {
+        model.PropertyChanged += OnModelChanged;
+        model.Feed.Changed += OnFeedChanged;
+        model.Feed.Revealed += OnRevealed;
+    }
+
+    private void Leave(ShellModel model)
+    {
+        model.PropertyChanged -= OnModelChanged;
+        model.Feed.Changed -= OnFeedChanged;
+        model.Feed.Revealed -= OnRevealed;
     }
 
     private ShellModel Model => (ShellModel)DataContext;
@@ -31,8 +61,129 @@ public partial class ShellView
     private void OnModelChanged(object? sender, PropertyChangedEventArgs change)
     {
         if (change.PropertyName == nameof(ShellModel.IsDrawerOpen)) MoveDrawer(Model.IsDrawerOpen);
-        // Другая категория показывается с начала.
-        if (change.PropertyName is nameof(ShellModel.Place) or nameof(ShellModel.Search) or nameof(ShellModel.Sort) or nameof(ShellModel.ShowAsList)) (Items.Template.FindName("Scroll", Items) as ScrollViewer)?.ScrollToTop();
+        // Другая категория показывается с начала, а лента с конца: новое в ней внизу.
+        if (change.PropertyName is not (nameof(ShellModel.Place) or nameof(ShellModel.Search) or nameof(ShellModel.Sort) or nameof(ShellModel.View))) return;
+        (Items.Template.FindName("Scroll", Items) as ScrollViewer)?.ScrollToTop();
+        isAtBottom = true;
+        ToBottom();
+    }
+
+    private void FollowScroll()
+    {
+        if (scroll is not null || Messages.Template.FindName("Scroll", Messages) is not ScrollViewer found) return;
+        scroll = found;
+        scroll.ScrollChanged += (_, change) =>
+        {
+            // Размер ленты меняется и сам: пока она строится и когда приходит новое. Это не человек её прокрутил.
+            if (change is { ExtentHeightChange: 0, ViewportHeightChange: 0 }) isAtBottom = scroll.VerticalOffset >= scroll.ScrollableHeight - 4;
+            else if (isAtBottom && change.ViewportHeightChange != 0) ToBottom();
+            Down.Visibility = scroll.ScrollableHeight - scroll.VerticalOffset > 500 ? Visibility.Visible : Visibility.Collapsed;
+            if (change.VerticalChange != 0) ShowDay();
+        };
+        // Колесо крутят вверх, значит, стоять внизу больше не надо.
+        Messages.PreviewMouseWheel += (_, wheel) => isAtBottom &= wheel.Delta < 0;
+        ToBottom();
+    }
+
+    private void OnFeedChanged()
+    {
+        if (isAtBottom) ToBottom();
+    }
+
+    /// <summary>Высота строк, до которых ещё не докрутили, известна лишь примерно, поэтому до самого низа доходим в несколько шагов.</summary>
+    private void ToBottom() => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+    {
+        if (scroll is null || !Messages.IsVisible) return;
+        for (var step = 0; step < 6; step++)
+        {
+            scroll.ScrollToBottom();
+            Messages.UpdateLayout();
+            if (scroll.VerticalOffset >= scroll.ScrollableHeight - 1) break;
+        }
+        isAtBottom = true;
+    });
+
+    private void OnRevealed(FeedRow row)
+    {
+        isAtBottom = false;
+        // Лента ещё строится: показываем найденное, когда она будет готова.
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (scroll is null) return;
+            for (var step = 0; step < 12; step++)
+            {
+                Messages.UpdateLayout();
+                if (Messages.ItemContainerGenerator.ContainerFromItem(row) is not FrameworkElement place || !place.IsVisible)
+                {
+                    Messages.ScrollIntoView(row);
+                    continue;
+                }
+                var off = place.TransformToAncestor(scroll).Transform(default).Y - (row is DayRow ? 0 : Above);
+                if (Math.Abs(off) < 2) break;
+                var before = scroll.VerticalOffset;
+                scroll.ScrollToVerticalOffset(before + off);
+                Messages.UpdateLayout();
+                if (Math.Abs(scroll.VerticalOffset - before) < 1) break;
+            }
+            isAtBottom = scroll.VerticalOffset >= scroll.ScrollableHeight - 4;
+        });
+    }
+
+    private void OnDown(object sender, RoutedEventArgs e) => ToBottom();
+
+    /// <summary>Пока ленту крутят, наверху видно, какой это день.</summary>
+    private void ShowDay()
+    {
+        FeedRow? top = null;
+        var isOnScreen = false;
+        foreach (var (row, y) in Rows())
+        {
+            if (y <= 8) top = row;
+            // Настоящая дата уже стоит на этом месте, второй над ней не нужно.
+            else if (row is DayRow && y < 40) isOnScreen = true;
+        }
+        if (top is null || isOnScreen || scroll!.ScrollableHeight < 1)
+        {
+            HideDay();
+            return;
+        }
+        Floating.Content = Words.Day(top.Day, DateTime.Today);
+        Floating.Tag = top.Day;
+        if (!Floating.IsHitTestVisible) Floating.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
+        Floating.IsHitTestVisible = true;
+        resting.Stop();
+        resting.Start();
+    }
+
+    private void HideDay()
+    {
+        resting.Stop();
+        if (!Floating.IsHitTestVisible || Floating.IsMouseOver) return;
+        Floating.IsHitTestVisible = false;
+        Floating.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(260)));
+    }
+
+    /// <summary>Строки ленты, которые сейчас построены, и где они стоят.</summary>
+    private IEnumerable<(FeedRow Row, double Y)> Rows()
+    {
+        if (Panel(Messages) is not { } panel) yield break;
+        foreach (UIElement child in panel.Children)
+            if (child is ListBoxItem { DataContext: FeedRow row } place && place.IsVisible) yield return (row, place.TransformToAncestor(scroll!).Transform(default).Y);
+
+        static VirtualizingStackPanel? Panel(DependencyObject place)
+        {
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(place); i++)
+            {
+                var child = VisualTreeHelper.GetChild(place, i);
+                if ((child as VirtualizingStackPanel ?? Panel(child)) is { } found) return found;
+            }
+            return null;
+        }
+    }
+
+    private void OnFloatingDay(object sender, RoutedEventArgs e)
+    {
+        if (Floating.Tag is DateTime day) Model.OpenCalendarCommand.Execute(new DayRow { Day = day });
     }
 
     private void MoveDrawer(bool open)
@@ -72,6 +223,7 @@ public partial class ShellView
     private static T Of<T>(object sender) => (T)((FrameworkElement)sender).DataContext;
 
     private void OnPick(object sender, RoutedEventArgs e) => Model.TogglePicked(Of<ItemModel>(sender));
+    private void OnShowInFeed(object sender, RoutedEventArgs e) => Model.ShowInFeed(Of<ItemModel>(sender));
     private void OnEdit(object sender, RoutedEventArgs e) => Model.Edit(Of<ItemModel>(sender));
     private void OnMove(object sender, RoutedEventArgs e) => Model.MoveOneCommand.Execute(Of<ItemModel>(sender));
     private void OnSave(object sender, RoutedEventArgs e) => Model.Save([Of<ItemModel>(sender)]);

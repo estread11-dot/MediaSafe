@@ -8,6 +8,7 @@
         <!-- Меню материала -->
         <ContextMenu x:Key="ItemMenu" DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}">
             <MenuItem Header="Выбрать" ui:Look.Glyph="&#xE73A;" Click="OnPick" />
+            <MenuItem Header="Показать в ленте" ui:Look.Glyph="&#xE8BD;" Click="OnShowInFeed" />
             <MenuItem Header="Сведения и правка" ui:Look.Glyph="&#xE70F;" Click="OnEdit" />
             <MenuItem Header="Переместить в категорию" ui:Look.Glyph="&#xE8DE;" Click="OnMove" />
             <MenuItem Header="Сохранить обычную копию" ui:Look.Glyph="&#xE896;" Click="OnSave" />
@@ -66,36 +67,266 @@
             </Setter>
         </Style>
 
-        <!-- Плитка -->
-        <DataTemplate x:Key="Tile">
-            <Button x:Name="Whole" Margin="5,4" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" Tag="{Binding}" ContextMenu="{StaticResource ItemMenu}" ToolTip="{Binding Hint}" ToolTipService.InitialShowDelay="700"
+        <!-- Лента. Галочки и часики под сообщением -->
+        <Style x:Key="Mark" TargetType="Path">
+            <Setter Property="StrokeThickness" Value="1.35" />
+            <Setter Property="StrokeStartLineCap" Value="Round" />
+            <Setter Property="StrokeEndLineCap" Value="Round" />
+            <Setter Property="StrokeLineJoin" Value="Round" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ContentControl}}" />
+        </Style>
+        <Geometry x:Key="TwoTicks">M0.8,5.2 L4,8.4 L10.6,1 M7.2,7.9 L7.7,8.4 L14.3,1</Geometry>
+        <Geometry x:Key="Clock">M5.6,0.8 a4.6,4.6 0 1 1 -0.01,0 z M5.6,2.9 V5.5 L7.3,6.5</Geometry>
+        <Geometry x:Key="Alarm">M5.6,0.8 a4.6,4.6 0 1 1 -0.01,0 z M5.6,3 V5.8 M5.6,7.7 v0.1</Geometry>
+
+        <!-- Время и галочки -->
+        <DataTemplate x:Key="MessageTime">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{Binding Time}" FontSize="12" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ContentControl}}" Margin="0,0,4,0" />
+                <Path x:Name="Shape" Style="{StaticResource Mark}" Data="{StaticResource TwoTicks}" ToolTip="В Telegram" />
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding State}" Value="Waiting">
+                    <Setter TargetName="Shape" Property="Data" Value="{StaticResource Clock}" />
+                    <Setter TargetName="Shape" Property="ToolTip" Value="Ждёт отправки" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Sending">
+                    <Setter TargetName="Shape" Property="Data" Value="{StaticResource Clock}" />
+                    <Setter TargetName="Shape" Property="ToolTip" Value="Отправляется" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Refused">
+                    <Setter TargetName="Shape" Property="Data" Value="{StaticResource Alarm}" />
+                    <Setter TargetName="Shape" Property="Stroke" Value="{DynamicResource Red}" />
+                    <Setter TargetName="Shape" Property="ToolTip" Value="Telegram не принял" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Missing">
+                    <Setter TargetName="Shape" Property="Data" Value="{StaticResource Alarm}" />
+                    <Setter TargetName="Shape" Property="ToolTip" Value="Файла пока нет в Telegram" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- Общее у всех сообщений: логотип, хвостик, название категории -->
+        <Style x:Key="Message" TargetType="ContentControl">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContentControl">
+                        <Border x:Name="Row" Background="Transparent" Padding="12,1.5,20,1.5">
+                            <Grid HorizontalAlignment="Left">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="40" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ui:Face x:Name="Logo" Width="38" Height="38" VerticalAlignment="Bottom" HorizontalAlignment="Left" Picture="{Binding Emblem.Picture}" Fill="{Binding Emblem.Fill}" Sign="{Binding Emblem.Sign}" ToolTip="{Binding Emblem.Name}" Visibility="Collapsed" />
+                                <Path x:Name="Tail" Grid.Column="1" Data="M8.5,0 V13 H0 C4.5,12 7.7,7 8.5,0 Z" Fill="{DynamicResource BubbleOut}" VerticalAlignment="Bottom" HorizontalAlignment="Right" Visibility="Collapsed" />
+                                <Border x:Name="Bubble" Grid.Column="2" Background="{DynamicResource BubbleOut}" CornerRadius="15,15,15,6" MinWidth="120">
+                                    <StackPanel>
+                                        <TextBlock x:Name="Author" Text="{Binding Emblem.Name}" Foreground="{Binding Emblem.Fill}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="380" HorizontalAlignment="Left" Margin="12,6,12,2" Visibility="Collapsed" />
+                                        <ContentPresenter />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsLast}" Value="True">
+                                <Setter TargetName="Logo" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Tail" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Bubble" Property="CornerRadius" Value="15,15,15,0" />
+                                <Setter TargetName="Row" Property="Padding" Value="12,1.5,20,6" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding ShowsName}" Value="True">
+                                <Setter TargetName="Author" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsFound}" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource FoundBack}" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Снимок или видео внутри сообщения -->
+        <DataTemplate x:Key="FeedPicture" DataType="{x:Type ui:PictureTile}">
+            <Button DataContext="{Binding Item}" Tag="{Binding}" ContextMenu="{StaticResource ItemMenu}" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" ToolTip="{Binding Hint}" ToolTipService.InitialShowDelay="900"
                     Command="{Binding DataContext.OpenItemCommand, ElementName=Self}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}" PreviewMouseLeftButtonDown="OnItemDown">
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
-                        <StackPanel Background="Transparent">
-                            <Grid Height="{Binding DataContext.PictureHeight, RelativeSource={RelativeSource AncestorType=ItemsControl}}">
-                                <ui:Thumb x:Name="Picture" Item="{Binding}" Back="{DynamicResource TileBack}" />
-                                <!-- Нечего показать: крупный значок вида -->
-                                <StackPanel x:Name="Plain" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False">
-                                    <Grid x:Name="Kind" Width="52" Height="52">
-                                        <Ellipse Fill="{DynamicResource Accent}" />
-                                        <TextBlock Style="{StaticResource Glyph}" Text="{Binding Glyph}" FontSize="22" Foreground="White" />
-                                    </Grid>
-                                    <TextBlock Style="{StaticResource Small}" Text="{Binding Size}" TextAlignment="Center" Margin="0,8,0,0" />
-                                </StackPanel>
-                                <Border x:Name="Shade" CornerRadius="8" Background="#14000000" Visibility="Collapsed" IsHitTestVisible="False" />
-                                <Border x:Name="Chosen" CornerRadius="8" BorderThickness="3" BorderBrush="{DynamicResource Accent}" Visibility="Collapsed" IsHitTestVisible="False" />
-                                <Border x:Name="Time" CornerRadius="9" Background="#80000000" Padding="7,2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="7">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock x:Name="Play" Style="{StaticResource Glyph}" Text="&#xE768;" FontSize="9" Foreground="White" Margin="0,0,5,0" />
-                                        <TextBlock Text="{Binding Length}" Foreground="White" FontSize="12" />
-                                    </StackPanel>
-                                </Border>
-                                <ContentPresenter ContentTemplate="{StaticResource ItemMark}" Content="{Binding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                <Button x:Name="Pick" Style="{StaticResource PickMark}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="3" Visibility="Hidden" />
+                        <Grid>
+                            <ui:Thumb Item="{Binding}" Back="{DynamicResource TileBack}" Corner="0" />
+                            <Border x:Name="Shade" Background="#14000000" Visibility="Collapsed" IsHitTestVisible="False" />
+                            <Grid x:Name="Play" Width="48" Height="48" IsHitTestVisible="False" Visibility="Collapsed">
+                                <Ellipse Fill="#73000000" />
+                                <Path Data="M0,0 L17,10 L0,20 Z" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="4,0,0,0" />
                             </Grid>
-                            <TextBlock x:Name="Words" Text="{Binding Caption}" FontSize="13" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis" Margin="3,6,3,5" />
-                        </StackPanel>
+                            <Border x:Name="Length" CornerRadius="9" Background="#73000000" Padding="7,2" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" IsHitTestVisible="False" Visibility="Collapsed">
+                                <TextBlock Text="{Binding Length}" Foreground="White" FontSize="12" />
+                            </Border>
+                            <ContentPresenter ContentTemplate="{StaticResource ItemMark}" Content="{Binding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Border x:Name="Chosen" BorderThickness="4" BorderBrush="{DynamicResource Accent}" Visibility="Collapsed" IsHitTestVisible="False" />
+                            <Button x:Name="Pick" Style="{StaticResource PickMark}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="4" Visibility="Hidden" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Card.Type}" Value="Video">
+                                <Setter TargetName="Play" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Length" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsWaiting}" Value="True">
+                                <Setter TargetName="Play" Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shade" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Pick" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding DataContext.IsPicking, ElementName=Self}" Value="True">
+                                <Setter TargetName="Pick" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsPicked}" Value="True">
+                                <Setter TargetName="Chosen" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type ui:PictureRow}">
+            <ContentControl Style="{StaticResource Message}">
+                <StackPanel Margin="3">
+                    <ui:Crop x:Name="Shape" Corner="12.5">
+                        <Grid Width="{Binding Width}" Height="{Binding Height}">
+                            <ItemsControl ItemsSource="{Binding Tiles}" ItemTemplate="{StaticResource FeedPicture}" Focusable="False">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <Canvas />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemContainerStyle>
+                                    <Style TargetType="ContentPresenter">
+                                        <Setter Property="Canvas.Left" Value="{Binding Place.X}" />
+                                        <Setter Property="Canvas.Top" Value="{Binding Place.Y}" />
+                                        <Setter Property="Width" Value="{Binding Place.Width}" />
+                                        <Setter Property="Height" Value="{Binding Place.Height}" />
+                                    </Style>
+                                </ItemsControl.ItemContainerStyle>
+                            </ItemsControl>
+                            <Border x:Name="Over" CornerRadius="9" Background="#73000000" Padding="8,2,7,2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="7" IsHitTestVisible="False">
+                                <ContentControl ContentTemplate="{StaticResource MessageTime}" Content="{Binding}" Foreground="White" Focusable="False" />
+                            </Border>
+                        </Grid>
+                    </ui:Crop>
+                    <DockPanel x:Name="Words" Width="{Binding Width}" Visibility="Collapsed">
+                        <ContentControl DockPanel.Dock="Right" ContentTemplate="{StaticResource MessageTime}" Content="{Binding}" Foreground="{DynamicResource BubbleSub}" VerticalAlignment="Bottom" Margin="10,0,8,5" Focusable="False" />
+                        <TextBlock Style="{StaticResource Body}" Text="{Binding Caption}" Margin="9,5,0,6" />
+                    </DockPanel>
+                </StackPanel>
+            </ContentControl>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Caption, Converter={StaticResource Visible}}" Value="Visible">
+                    <Setter TargetName="Words" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="Over" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Shape" Property="Corner" Value="12.5,12.5,3,3" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ShowsName}" Value="True">
+                    <Setter TargetName="Shape" Property="Corner" Value="3,3,12.5,12.5" />
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding ShowsName}" Value="True" />
+                        <Condition Binding="{Binding Caption, Converter={StaticResource Visible}}" Value="Visible" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="Shape" Property="Corner" Value="3" />
+                </MultiDataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- Звук и другие файлы -->
+        <DataTemplate DataType="{x:Type ui:PlainRow}">
+            <ContentControl Style="{StaticResource Message}">
+                <Button DataContext="{Binding Item}" Tag="{Binding}" ContextMenu="{StaticResource ItemMenu}" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" ToolTip="{Binding Hint}" ToolTipService.InitialShowDelay="900"
+                        Command="{Binding DataContext.OpenItemCommand, ElementName=Self}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}" PreviewMouseLeftButtonDown="OnItemDown">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <DockPanel Background="Transparent">
+                                <Grid DockPanel.Dock="Left" Width="46" Height="46" Margin="10,8,12,9" VerticalAlignment="Top">
+                                    <Ellipse Fill="{DynamicResource BubbleAccent}" />
+                                    <TextBlock x:Name="Kind" Style="{StaticResource Glyph}" Text="{Binding Glyph}" FontSize="19" Foreground="White" />
+                                    <ContentPresenter ContentTemplate="{StaticResource ItemMark}" Content="{Binding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                                <Button DockPanel.Dock="Right" x:Name="Pick" Style="{StaticResource PickMark}" VerticalAlignment="Top" Margin="4,8,4,0" Visibility="Collapsed" />
+                                <StackPanel Margin="0,9,0,0">
+                                    <TextBlock x:Name="Words" Style="{StaticResource Name}" Text="{Binding Title}" MaxWidth="320" HorizontalAlignment="Left" Margin="0,0,14,0" />
+                                    <TextBlock Style="{StaticResource OneLine}" Text="{Binding Detail}" Foreground="{DynamicResource BubbleSub}" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </DockPanel>
+                            <ControlTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsWaiting}" Value="True">
+                                    <Setter TargetName="Kind" Property="Visibility" Value="Hidden" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding DataContext.IsPicking, ElementName=Self}" Value="True">
+                                    <Setter TargetName="Pick" Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsPicked}" Value="True">
+                                    <Setter TargetName="Words" Property="Foreground" Value="{DynamicResource Link}" />
+                                </DataTrigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </ContentControl>
+        </DataTemplate>
+
+        <!-- Дата: нажатие открывает календарь -->
+        <Style x:Key="DayPill" TargetType="Button" BasedOn="{StaticResource InlineButton}">
+            <Setter Property="Height" Value="27" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="ui:Look.Radius" Value="13.5" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="ToolTip" Value="Открыть календарь" />
+        </Style>
+        <DataTemplate DataType="{x:Type ui:DayRow}">
+            <Button Style="{StaticResource DayPill}" Content="{Binding Text}" Margin="0,8" Command="{Binding DataContext.OpenCalendarCommand, ElementName=Self}" CommandParameter="{Binding}" />
+        </DataTemplate>
+
+        <!-- Плитка -->
+        <DataTemplate x:Key="Tile">
+            <Button x:Name="Whole" Margin="5" VerticalAlignment="Top" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" Tag="{Binding}" ContextMenu="{StaticResource ItemMenu}" ToolTip="{Binding Hint}" ToolTipService.InitialShowDelay="700"
+                    Command="{Binding DataContext.OpenItemCommand, ElementName=Self}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}" PreviewMouseLeftButtonDown="OnItemDown">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Card" CornerRadius="10" Background="{DynamicResource BubbleIn}" Padding="4">
+                            <StackPanel>
+                                <Grid Height="{Binding DataContext.PictureHeight, RelativeSource={RelativeSource AncestorType=ItemsControl}}">
+                                    <ui:Thumb x:Name="Picture" Item="{Binding}" Back="{DynamicResource TileBack}" Corner="7" />
+                                    <!-- Нечего показать: крупный значок вида -->
+                                    <StackPanel x:Name="Plain" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False">
+                                        <Grid x:Name="Kind" Width="52" Height="52">
+                                            <Ellipse Fill="{DynamicResource Accent}" />
+                                            <TextBlock Style="{StaticResource Glyph}" Text="{Binding Glyph}" FontSize="22" Foreground="White" />
+                                        </Grid>
+                                        <TextBlock Style="{StaticResource Small}" Text="{Binding Size}" TextAlignment="Center" Margin="0,8,0,0" />
+                                    </StackPanel>
+                                    <Border x:Name="Shade" CornerRadius="7" Background="#14000000" Visibility="Collapsed" IsHitTestVisible="False" />
+                                    <Border x:Name="Chosen" CornerRadius="7" BorderThickness="3" BorderBrush="{DynamicResource Accent}" Visibility="Collapsed" IsHitTestVisible="False" />
+                                    <Border x:Name="Time" CornerRadius="9" Background="#80000000" Padding="7,2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="7">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock x:Name="Play" Style="{StaticResource Glyph}" Text="&#xE768;" FontSize="9" Foreground="White" Margin="0,0,5,0" />
+                                            <TextBlock Text="{Binding Length}" Foreground="White" FontSize="12" />
+                                        </StackPanel>
+                                    </Border>
+                                    <ContentPresenter ContentTemplate="{StaticResource ItemMark}" Content="{Binding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <Button x:Name="Pick" Style="{StaticResource PickMark}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="3" Visibility="Hidden" />
+                                </Grid>
+                                <TextBlock x:Name="Words" Text="{Binding Caption}" FontSize="13" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis" Margin="5,6,5,4" />
+                            </StackPanel>
+                        </Border>
                         <ControlTemplate.Triggers>
                             <DataTrigger Binding="{Binding HasThumb}" Value="False">
                                 <Setter TargetName="Plain" Property="Visibility" Value="Visible" />
@@ -137,7 +368,9 @@
         </DataTemplate>
 
         <DataTemplate DataType="{x:Type ui:HeadingRow}">
-            <TextBlock Style="{StaticResource Body}" FontWeight="SemiBold" Foreground="{DynamicResource Link}" Text="{Binding Text}" Margin="20,14,20,6" />
+            <Border Style="{StaticResource ServicePill}" Margin="0,12,0,8">
+                <TextBlock Style="{StaticResource ServiceText}" Text="{Binding Text}" />
+            </Border>
         </DataTemplate>
 
         <!-- Строка списка -->
@@ -146,7 +379,7 @@
                     Command="{Binding DataContext.OpenItemCommand, ElementName=Self}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}" PreviewMouseLeftButtonDown="OnItemDown">
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Row" Background="Transparent" Padding="18,6,18,6">
+                        <Border x:Name="Row" Background="{DynamicResource BubbleIn}" CornerRadius="10" Padding="8,6,14,6" Margin="18,2">
                             <DockPanel>
                                 <Grid DockPanel.Dock="Left" Width="52" Height="52" Margin="0,0,14,0">
                                     <ui:Thumb Item="{Binding}" Back="{DynamicResource TileBack}" />
@@ -207,10 +440,7 @@
                     </ContextMenu>
                 </Border.ContextMenu>
                 <DockPanel>
-                    <Grid DockPanel.Dock="Left" Width="46" Height="46" Margin="0,0,12,0">
-                        <Ellipse Fill="{Binding Circle}" />
-                        <TextBlock Text="{Binding Initial}" Foreground="White" FontSize="19" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Grid>
+                    <ui:Face DockPanel.Dock="Left" Width="46" Height="46" Margin="0,0,12,0" Picture="{Binding Emblem.Picture}" Fill="{Binding Emblem.Fill}" Sign="{Binding Emblem.Sign}" />
                     <Button DockPanel.Dock="Right" x:Name="Arrow" Style="{StaticResource IconButton}" Width="32" Height="32" ui:Look.Radius="16" ui:Look.GlyphSize="11" ui:Look.Glyph="&#xE70D;" Focusable="False"
                             Command="{Binding DataContext.ToggleExpandedCommand, ElementName=Self}" CommandParameter="{Binding}" AutomationProperties.Name="Показать категории" />
                     <Border DockPanel.Dock="Right" x:Name="Count" Style="{StaticResource Badge}" Margin="6,0,2,0" VerticalAlignment="Center" ToolTip="Ждут отправки">
@@ -258,7 +488,10 @@
                     </ContextMenu>
                 </Border.ContextMenu>
                 <DockPanel>
-                    <Path DockPanel.Dock="Left" Width="22" Height="22" Margin="0,0,14,0" VerticalAlignment="Center" Data="M15,3 C22.2,3 27.5,8 27.5,14.4 C27.5,20.8 22.2,25.8 15,25.8 C13.2,25.8 11.6,25.5 10.1,25 C8.6,26.3 6.3,27.4 3.9,27.5 C5.2,26 5.9,24 5.9,22.4 C3.8,20.4 2.5,17.6 2.5,14.4 C2.5,8 7.8,3 15,3 Z" Fill="{Binding Circle}" Stretch="Uniform" />
+                    <Grid DockPanel.Dock="Left" Width="28" Height="28" Margin="0,0,11,0">
+                        <Path x:Name="Topic" Width="22" Height="22" VerticalAlignment="Center" HorizontalAlignment="Center" Data="M15,3 C22.2,3 27.5,8 27.5,14.4 C27.5,20.8 22.2,25.8 15,25.8 C13.2,25.8 11.6,25.5 10.1,25 C8.6,26.3 6.3,27.4 3.9,27.5 C5.2,26 5.9,24 5.9,22.4 C3.8,20.4 2.5,17.6 2.5,14.4 C2.5,8 7.8,3 15,3 Z" Fill="{Binding Fill}" Stretch="Uniform" />
+                        <ui:Face x:Name="Logo" Picture="{Binding Emblem.Picture}" Fill="{Binding Emblem.Fill}" Sign="{Binding Emblem.Sign}" Visibility="Collapsed" />
+                    </Grid>
                     <TextBlock DockPanel.Dock="Right" x:Name="Count" Style="{StaticResource OneLine}" Text="{Binding Count}" VerticalAlignment="Center" Margin="8,0,0,0" />
                     <TextBlock x:Name="Title" Style="{StaticResource Name}" FontWeight="Normal" Text="{Binding Title}" VerticalAlignment="Center" />
                 </DockPanel>
@@ -267,6 +500,14 @@
                 <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
                     <Setter TargetName="Row" Property="Background" Value="{DynamicResource Over}" />
                 </Trigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsReal}" Value="True" />
+                        <Condition Binding="{Binding Emblem.IsOwn}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="Logo" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="Topic" Property="Visibility" Value="Collapsed" />
+                </MultiDataTrigger>
                 <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                     <Setter TargetName="Row" Property="Background" Value="{DynamicResource Active}" />
                     <Setter TargetName="Title" Property="Foreground" Value="White" />
@@ -359,32 +600,36 @@
             <Border DockPanel.Dock="Top" Height="54" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Background="{DynamicResource Back}">
                 <Grid>
                     <DockPanel Visibility="{Binding IsPicking, Converter={StaticResource Hidden}}">
-                        <Button DockPanel.Dock="Right" x:Name="SortButton" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE8CB;" Margin="0,0,10,0" Click="OnMenu" AutomationProperties.Name="Порядок" ToolTip="Порядок">
+                        <Button DockPanel.Dock="Right" x:Name="SortButton" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE712;" Margin="0,0,10,0" Click="OnMenu" AutomationProperties.Name="Вид и порядок" ToolTip="Вид и порядок">
                             <Button.ContextMenu>
                                 <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                                    <MenuItem Header="По дате" ui:Look.Glyph="&#xE787;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Date}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Date}}" />
-                                    <MenuItem Header="По названию" ui:Look.Glyph="&#xE8D2;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Name}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Name}}" />
-                                    <MenuItem Header="По типу" ui:Look.Glyph="&#xE8FD;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Type}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Type}}" />
-                                    <MenuItem Header="По размеру" ui:Look.Glyph="&#xE9D9;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Size}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Size}}" />
+                                    <MenuItem Header="Лента" ui:Look.Glyph="&#xE8BD;" Command="{Binding ShowAsCommand}" CommandParameter="{x:Static storage:ShelfView.Feed}" IsChecked="{Binding View, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:ShelfView.Feed}}" />
+                                    <MenuItem Header="Галерея" ui:Look.Glyph="&#xF0E2;" Command="{Binding ShowAsCommand}" CommandParameter="{x:Static storage:ShelfView.Tiles}" IsChecked="{Binding View, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:ShelfView.Tiles}}" />
+                                    <MenuItem Header="Список" ui:Look.Glyph="&#xE8FD;" Command="{Binding ShowAsCommand}" CommandParameter="{x:Static storage:ShelfView.List}" IsChecked="{Binding View, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:ShelfView.List}}" />
+                                    <MenuItem Header="По дате" ui:Look.Glyph="&#xE787;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Date}" Visibility="{Binding IsFeed, Converter={StaticResource Hidden}}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Date}}" />
+                                    <MenuItem Header="По названию" ui:Look.Glyph="&#xE8D2;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Name}" Visibility="{Binding IsFeed, Converter={StaticResource Hidden}}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Name}}" />
+                                    <MenuItem Header="По типу" ui:Look.Glyph="&#xE8FD;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Type}" Visibility="{Binding IsFeed, Converter={StaticResource Hidden}}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Type}}" />
+                                    <MenuItem Header="По размеру" ui:Look.Glyph="&#xE9D9;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Size}" Visibility="{Binding IsFeed, Converter={StaticResource Hidden}}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Size}}" />
                                 </ContextMenu>
                             </Button.ContextMenu>
                         </Button>
-                        <Button DockPanel.Dock="Right" Command="{Binding ToggleViewCommand}">
+                        <Button DockPanel.Dock="Right" Command="{Binding ToggleGalleryCommand}">
                             <Button.Style>
                                 <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
-                                    <Setter Property="ui:Look.Glyph" Value="&#xE8FD;" />
-                                    <Setter Property="AutomationProperties.Name" Value="Показать списком" />
-                                    <Setter Property="ToolTip" Value="Показать списком" />
+                                    <Setter Property="ui:Look.Glyph" Value="&#xE8BD;" />
+                                    <Setter Property="AutomationProperties.Name" Value="Показать лентой" />
+                                    <Setter Property="ToolTip" Value="Показать лентой" />
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding ShowAsList}" Value="True">
+                                        <DataTrigger Binding="{Binding View}" Value="Feed">
                                             <Setter Property="ui:Look.Glyph" Value="&#xF0E2;" />
-                                            <Setter Property="AutomationProperties.Name" Value="Показать плитками" />
-                                            <Setter Property="ToolTip" Value="Показать плитками" />
+                                            <Setter Property="AutomationProperties.Name" Value="Показать галереей" />
+                                            <Setter Property="ToolTip" Value="Показать галереей" />
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </Button.Style>
                         </Button>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE787;" Command="{Binding OpenCalendarCommand}" AutomationProperties.Name="Календарь" ToolTip="Календарь: найти нужный день" />
                         <StackPanel VerticalAlignment="Center" Margin="20,0,8,0">
                             <TextBlock Style="{StaticResource Name}" Text="{Binding Title}" FontSize="15" />
                             <TextBlock Style="{StaticResource OneLine}" Text="{Binding About}" />
@@ -412,6 +657,33 @@
             </Border>
 
             <Grid x:Name="Feed" Background="Transparent" AllowDrop="True" DragEnter="OnDragEnter" DragOver="OnDragOver" DragLeave="OnDragLeave" Drop="OnDrop" SizeChanged="OnFeedSize">
+                <ui:Backdrop Paper="{Binding Paper}" TintsNotes="True" />
+                <ListBox x:Name="Messages" Style="{StaticResource PlainList}" ItemsSource="{Binding Feed.Rows}" Focusable="False" VirtualizingPanel.CacheLength="1,1" Visibility="{Binding IsFeed, Converter={StaticResource Visible}}">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel VerticalAlignment="Bottom" />
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Focusable" Value="False" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="AutomationProperties.Name" Value="{Binding}" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <ContentPresenter />
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                </ListBox>
+                <!-- День, который сейчас наверху ленты -->
+                <Button x:Name="Floating" Style="{StaticResource DayPill}" VerticalAlignment="Top" Margin="0,8,0,0" Opacity="0" IsHitTestVisible="False" Click="OnFloatingDay" />
+                <!-- Вниз, к новому -->
+                <Button x:Name="Down" Width="44" Height="44" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,18,16" Visibility="Collapsed" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE70D;" ui:Look.GlyphSize="15" ui:Look.Radius="22"
+                        Background="{DynamicResource Back}" Click="OnDown" Focusable="False" AutomationProperties.Name="К новым" ToolTip="К новым" />
                 <ItemsControl x:Name="Items" ItemsSource="{Binding Rows}" Focusable="False" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1">
                     <ItemsControl.Template>
                         <ControlTemplate TargetType="ItemsControl">
@@ -426,10 +698,9 @@
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                 </ItemsControl>
-                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" Visibility="{Binding Empty, Converter={StaticResource Visible}}">
-                    <Image Source="{StaticResource Logo}" Width="96" Height="96" Opacity="0.9" />
-                    <TextBlock Style="{StaticResource Quiet}" FontSize="15" LineHeight="22" TextAlignment="Center" Text="{Binding Empty}" Margin="0,18,0,0" MaxWidth="380" />
-                </StackPanel>
+                <Border Style="{StaticResource ServicePill}" VerticalAlignment="Center" MaxWidth="420" Padding="18,10" CornerRadius="18" IsHitTestVisible="False" Visibility="{Binding Empty, Converter={StaticResource Visible}}">
+                    <TextBlock Style="{StaticResource ServiceText}" Text="{Binding Empty}" LineHeight="20" />
+                </Border>
                 <!-- Файлы тащат над окном -->
                 <Border x:Name="DropHint" Margin="14" CornerRadius="12" Background="{DynamicResource DropBack}" Visibility="Collapsed" IsHitTestVisible="False">
                     <Grid Margin="14">
@@ -470,6 +741,7 @@
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE710;" Content="Новая категория" Command="{Binding AddCategoryCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления" Command="{Binding SaveKeyCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE890;" Content="Что видит Telegram" Command="{Binding ShowPrivacyCommand}" />
+                        <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE91B;" Content="Обои" Command="{Binding OpenGalleryCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE713;" Content="Настройки" Command="{Binding OpenSettingsCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE72E;" Content="Запереть архив" Command="{Binding LockCommand}" />
                         <CheckBox Style="{StaticResource Switch}" Padding="24,12" IsChecked="{Binding IsDark}" AutomationProperties.Name="Ночной режим">

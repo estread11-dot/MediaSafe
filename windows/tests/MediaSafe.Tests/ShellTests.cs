@@ -41,7 +41,12 @@ public sealed class ShellTests : LabTests
         return done.Task;
     }
 
-    private ShellModel Open(Device device) => new(device.Engine, new Themes(device.Engine.Options, () => false), asked.Add, (text, _) => told.Add(text));
+    /// <param name="view">Чаще всего здесь проверяется галерея: в ней виден порядок.</param>
+    private ShellModel Open(Device device, ShelfView view = ShelfView.Tiles)
+    {
+        device.Engine.Options.Update(options => options with { View = view });
+        return new(device.Engine, new Themes(device.Engine.Options, () => false), asked.Add, (text, _) => told.Add(text));
+    }
 
     private static Task See(ShellModel shell, Func<bool> ready, string what) => Until(() =>
     {
@@ -111,7 +116,7 @@ public sealed class ShellTests : LabTests
         shell.Refresh();
         Assert.Equal("Прыжок.mp4, Лиса 9.jpg, Пёс.jpg, Лиса 10.jpg, Записка.txt", Names(shell));
         shell.SortAsCommand.Execute(SortBy.Name);
-        shell.ToggleViewCommand.Execute(null);
+        shell.ShowAsCommand.Execute(ShelfView.List);
         shell.Refresh();
         // «Лиса 9» раньше «Лиса 10»: числа сравниваются как числа.
         Assert.Equal("Записка.txt, Лиса 9.jpg, Лиса 10.jpg, Пёс.jpg, Прыжок.mp4", Names(shell));
@@ -136,7 +141,7 @@ public sealed class ShellTests : LabTests
         Assert.False(shell.CanAttach);
         shell.Search = "";
         Assert.Equal(5, Items(shell).Count);
-        Assert.True(device.Engine.Options.Current.ShowAsList);
+        Assert.Equal(ShelfView.List, device.Engine.Options.Current.View);
     });
 
     [Fact]

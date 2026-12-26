@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using MediaSafe.Crypto;
 using MediaSafe.Media;
+using MediaSafe.Papers;
 using MediaSafe.Storage;
 using MediaSafe.Telegram;
 using MediaSafe.Vault;
@@ -57,6 +58,7 @@ public sealed class Engine
         Originals = new Originals(Keys, Catalog, Outbox, Cache, Depot);
         Importer = new Importer(Keys, Packer, Twins, Outbox, new Ledger(paths.Import));
         Saver = new Saver(Originals);
+        Papers = new Wallpapers(Options, new PaperStore(paths.Papers, cipher), new Backgrounds(td, Account));
 
         Uploader.Posted += Synchronizer.Note;
         Uploader.Posted += Twins.Note;
@@ -70,6 +72,10 @@ public sealed class Engine
         Chats.AutoDeleteChanged += (chatId, seconds) =>
         {
             if (places.TryGetValue(chatId, out var known) && known is not null) Place(chatId, known with { AutoDelete = seconds });
+        };
+        Chats.LookChanged += chatId =>
+        {
+            if (Catalog.Find(chatId) is not null) Task.Run(() => Try(async () => await Meet(await Chats.Find(chatId).ConfigureAwait(false)).ConfigureAwait(false))).Watch("Логотип группы");
         };
         Keys.Changed += _ => OnLock();
     }
@@ -114,6 +120,7 @@ public sealed class Engine
     public Originals Originals { get; }
     public Importer Importer { get; }
     public Saver Saver { get; }
+    public Wallpapers Papers { get; }
 
     /// <summary>Что известно о группе по последней сверке. Null, если пользователя в ней больше нет.</summary>
     public bool TryPlace(long chatId, out ChatInfo? info) => places.TryGetValue(chatId, out info);
@@ -134,6 +141,7 @@ public sealed class Engine
         work = Task.WhenAll(
             Task.Run(() => Uploader.Run(stopping.Token)),
             Task.Run(() => Follow(stopping.Token)),
+            Task.Run(() => FetchPapers(stopping.Token)),
             Task.Run(() => SaveCatalog(stopping.Token)));
     }
 
@@ -166,16 +174,45 @@ public sealed class Engine
     }
 
     /// <summary>Новая категория. Пустая категория тоже видна на всех устройствах.</summary>
-    public string AddCategory(long chatId, string name)
+    /// <param name="chatId">Группа.</param>
+    /// <param name="name">Название.</param>
+    /// <param name="icon">Эмодзи на кружке. Null — первая буква.</param>
+    /// <param name="picture">Картинка вместо эмодзи, маленький JPEG. Пустая, если её нет.</param>
+    public string AddCategory(long chatId, string name, string? icon = null, byte[]? picture = null)
     {
-        var card = new CategoryCard { Id = DocName.NewId(), Name = name, Order = Catalog.Find(chatId)?.LiveCategories.Select(known => known.Order).DefaultIfEmpty(-1).Max() + 1 ?? 0 };
-        Packer.Send(chatId, card, []);
+        var card = new CategoryCard { Id = DocName.NewId(), Name = name, Icon = icon, Order = Catalog.Find(chatId)?.LiveCategories.Select(known => known.Order).DefaultIfEmpty(-1).Max() + 1 ?? 0 };
+        Packer.Send(chatId, card, picture ?? []);
         return card.Id;
     }
 
-    public void ChangeCategory(long chatId, string id, Func<CategoryCard, CategoryCard> change)
+    /// <summary>Меняет название, значок или картинку категории.</summary>
+    /// <param name="chatId">Группа.</param>
+    /// <param name="id">Категория.</param>
+    /// <param name="change">Что поменять.</param>
+    /// <param name="picture">Новая картинка. Пустая — убрать, null — оставить прежнюю.</param>
+    /// <param name="stop">Прекратить.</param>
+    /// <exception cref="TdError">Прежнюю карточку не удалось прочитать, а вместе с ней пропала бы картинка.</exception>
+    public async Task ChangeCategory(long chatId, string id, Func<CategoryCard, CategoryCard> change, byte[]? picture = null, CancellationToken stop = default)
     {
-        if (Catalog.Find(chatId)?.Categories.GetValueOrDefault(id)?.Card is { } card && change(card) is var next && next != card) Packer.Send(chatId, next, []);
+        if (Catalog.Find(chatId)?.Categories.GetValueOrDefault(id) is not { } held) return;
+        if (picture is null && held.Card.Thumb > 0 && !change(held.Card).Gone)
+        {
+            picture = await Synchronizer.ThumbOf(chatId, held.File, stop).ConfigureAwait(false);
+            if (picture.Length != held.Card.Thumb) throw new TdError(0, "Карточка не читается");
+        }
+        var card = Catalog.Find(chatId)?.Categories.GetValueOrDefault(id)?.Card ?? held.Card;
+        var next = change(card);
+        if (next != card || picture is not null && picture.Length != card.Thumb) Packer.Send(chatId, next, picture ?? []);
+    }
+
+    /// <summary>Узнаёт название и логотип группы. Они хранятся в каталоге, поэтому видны и без связи.</summary>
+    private async Task Meet(ChatInfo? info)
+    {
+        if (info is null || Catalog.Find(info.Id) is not { } archive) return;
+        Catalog.Change(info.Id, known => known.Title == info.Title ? known : known with { Title = info.Title });
+        if (archive.FaceKey == info.PhotoKey) return;
+        var picture = info.PhotoFile == 0 ? "" : Convert.ToBase64String(await Account.Download(info.PhotoFile).ConfigureAwait(false));
+        Catalog.Change(info.Id, known => known with { Face = picture, FaceKey = info.PhotoKey });
     }
 
     /// <summary>Стирает материал из Telegram вместе со всеми его карточками. Вернуть его будет нельзя.</summary>
@@ -263,6 +300,29 @@ public sealed class Engine
         }
     }
 
+    /// <summary>После входа узнаёт у Telegram, какие есть обои. До входа и без связи видно то, что уже на диске.</summary>
+    private async Task FetchPapers(CancellationToken stop)
+    {
+        for (var pause = TimeSpan.FromMinutes(1); ; pause *= 4)
+        {
+            try
+            {
+                await Account.State.When(state => state is SignIn.Ready, stop).ConfigureAwait(false);
+                await Papers.Refresh(stop).ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception e)
+            {
+                if (e is not TdError error || !Refusal.IsConnection(error)) ErrorLog.Write("Обои", e);
+            }
+            await Task.Delay(pause, time, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
     /// <summary>
     /// Продолжает добавлять файлы, на которых программу закрыли. Сначала полезно посмотреть в группы: часть
     /// этих файлов могла в них уже попасть.
@@ -282,7 +342,7 @@ public sealed class Engine
         var info = await Chats.Find(chatId).ConfigureAwait(false);
         Place(chatId, info);
         if (info is null) return true;
-        Catalog.Change(chatId, known => known.Title == info.Title ? known : known with { Title = info.Title });
+        await Try(() => Meet(info)).ConfigureAwait(false);
         var before = checkedAt.GetValueOrDefault(chatId, Options.Current.CheckedAt);
         var whole = now - before > (archive.Files.Count < SmallArchive ? CheckSmallEvery : CheckEvery);
         if (!await Synchronizer.Sync(chatId, whole, stop).ConfigureAwait(false)) return false;

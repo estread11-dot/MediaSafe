@@ -30,6 +30,8 @@
     <SolidColorBrush x:Key="BubbleOut" Color="#31505F" />
     <SolidColorBrush x:Key="BubbleIn" Color="#2D3236" />
     <SolidColorBrush x:Key="BubbleSub" Color="#93C9E6" />
+    <SolidColorBrush x:Key="BubbleAccent" Color="#3D9FDB" />
+    <SolidColorBrush x:Key="FoundBack" Color="#4D3D9FDB" />
     <SolidColorBrush x:Key="NoticeTitle" Color="#F6A661" />
     <SolidColorBrush x:Key="Service" Color="#99111315" />
     <SolidColorBrush x:Key="ServiceOver" Color="#B31B1E21" />

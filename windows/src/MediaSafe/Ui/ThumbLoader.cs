@@ -10,7 +10,7 @@ namespace MediaSafe.Ui;
 /// </summary>
 public sealed class ThumbLoader(Engine engine)
 {
-    private const int AtOnce = 6, Kept = 320, Side = 360;
+    private const int AtOnce = 6, Kept = 200, Side = 480;
 
     private readonly List<ItemModel> wanted = [];
     private readonly LinkedList<ItemModel> kept = new();

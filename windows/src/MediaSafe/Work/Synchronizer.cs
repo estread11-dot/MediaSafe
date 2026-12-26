@@ -153,6 +153,7 @@ public sealed class Synchronizer
             var session = catalog.Session;
             if (catalog.Find(chatId) is not { } archive) return true;
             var seen = new HashSet<string>();
+            var arrived = new Dictionary<string, DateTimeOffset>();
             var newest = 0L;
             var from = 0L;
             while (true)
@@ -165,6 +166,7 @@ public sealed class Synchronizer
                 foreach (var file in page.Files)
                 {
                     seen.Add(file.Name.ToString());
+                    if (file.Name is { IsCard: false, Part: 0 }) arrived[file.Name.Id] = file.Date;
                     if (!archive.Files.ContainsKey(file.Name.ToString())) Note(chatId, file, session);
                 }
                 var oldest = page.Files.Select(file => file.MessageId).DefaultIfEmpty(page.Next).Min();
@@ -177,7 +179,7 @@ public sealed class Synchronizer
             {
                 Lose(chatId, known => [.. known.Files.Keys.Where(name => !seen.Contains(name) && archive.Files.ContainsKey(name))], session);
             }
-            catalog.Change(chatId, known => known with { Newest = Math.Max(known.Newest, newest), IsComplete = true }, session);
+            catalog.Change(chatId, known => known.Dated(arrived) with { Newest = Math.Max(known.Newest, newest), IsComplete = true }, session);
             if (!catalog.IsOpen || catalog.Session != session) return false;
             Remind(chatId);
         }
@@ -287,7 +289,7 @@ public sealed class Synchronizer
         unread.AddOrUpdate(chatId, _ => [], (_, names) => names.Remove(file));
     }
 
-    /// <summary>Миниатюра материала. Пустая, если её нет.</summary>
+    /// <summary>Миниатюра материала или картинка категории. Пустая, если её нет.</summary>
     public async Task<byte[]> ThumbOf(long chatId, string file, CancellationToken stop) => (await Unpack(chatId, file, stop).ConfigureAwait(false))?.Thumb ?? [];
 
     private async Task<(Card Card, byte[] Thumb)?> Unpack(long chatId, string file, CancellationToken stop)

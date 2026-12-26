@@ -29,6 +29,11 @@ public sealed record ChatInfo
 
     /// <summary>Крошечная картинка группы в base64, если она есть.</summary>
     public string Photo { get; init; } = "";
+
+    /// <summary>Файл с логотипом и метка, которая меняется вместе с ним. Пустая, если логотипа нет.</summary>
+    public int PhotoFile { get; init; }
+
+    public string PhotoKey { get; init; } = "";
 }
 
 /// <summary>
@@ -57,6 +62,8 @@ public sealed class Chats
             autoDelete[update.Long("chat_id")] = update.Int("message_auto_delete_time");
             AutoDeleteChanged?.Invoke(update.Long("chat_id"), update.Int("message_auto_delete_time"));
         });
+        td.On("updateChatTitle", update => LookChanged?.Invoke(update.Long("chat_id")));
+        td.On("updateChatPhoto", update => LookChanged?.Invoke(update.Long("chat_id")));
         td.On("updateSupergroup", update =>
         {
             if (update.Obj("supergroup") is { } group) supergroups[group.Long("id")] = group;
@@ -65,6 +72,9 @@ public sealed class Chats
 
     /// <summary>В группе включили или выключили автоудаление сообщений.</summary>
     public event Action<long, int>? AutoDeleteChanged;
+
+    /// <summary>Группу переименовали или сменили ей логотип.</summary>
+    public event Action<long>? LookChanged;
 
     private JsonElement Learn(JsonElement chat)
     {
@@ -166,6 +176,7 @@ public sealed class Chats
             Mine = status.Type() == "chatMemberStatusCreator", CanSend = send, CanDelete = delete,
             IsOpen = info.Obj("usernames")?.List("active_usernames").Any() == true || info.Bool("has_location"),
             Photo = chat.Obj("photo")?.Obj("minithumbnail")?.Str("data") ?? "", AutoDelete = autoDelete.GetValueOrDefault(chat.Long("id")),
+            PhotoFile = chat.Obj("photo")?.Obj("small")?.Int("id") ?? 0, PhotoKey = chat.Obj("photo")?.Obj("small")?.Obj("remote")?.Str("unique_id") ?? "",
         };
     }
 

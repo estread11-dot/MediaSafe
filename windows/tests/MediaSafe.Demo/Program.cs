@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using MediaSafe.Fakes;
 using MediaSafe.Storage;
 
@@ -25,6 +27,7 @@ public static class Program
             CloudPassword = "1234",
             BytesPerSecond = long.Parse(After(args, "--speed") ?? "6000000"),
         };
+        cloud.Papers.AddRange(FakePapers.All);
         if (cloud.Chats.Count == 0) Fill(cloud);
         if (args.Contains("--signed")) cloud.SignedIn = true;
 
@@ -45,7 +48,7 @@ public static class Program
             {
                 var lines = File.ReadAllLines(acts);
                 File.Delete(acts);
-                foreach (var line in lines) shown?.Dispatcher.BeginInvoke(() => Act((Ui.AppModel)shown.DataContext, line));
+                foreach (var line in lines) shown?.Dispatcher.BeginInvoke(() => Act(shown, (Ui.AppModel)shown.DataContext, line));
             }
             var online = !File.Exists(Path.Combine(home, "offline"));
             if (online == cloud.Online || library is null) return;
@@ -69,13 +72,16 @@ public static class Program
         keeper.Dispose();
     }
 
-    private static void Act(Ui.AppModel model, string line)
+    private static void Act(Window window, Ui.AppModel model, string line)
     {
         var (what, rest) = line.Split(' ', 2) is [var first, var second] ? (first, second) : (line, "");
         switch (what)
         {
             case "pick":
-                foreach (var item in model.Shell!.Rows.SelectMany(row => row is Ui.TileRow tiles ? tiles.Items : row is Ui.ItemModel one ? [one] : []).Where(item => item.Name.StartsWith(rest))) model.Shell.TogglePicked(item);
+                foreach (var item in model.Shell!.Rows.SelectMany(row => row is Ui.TileRow tiles ? tiles.Items : row is Ui.ItemModel one ? [one] : []).Concat(model.Shell.Feed.Rows.OfType<Ui.MessageRow>().SelectMany(row => row.Items)).Where(item => item.Name.StartsWith(rest)).ToList()) model.Shell.TogglePicked(item);
+                break;
+            case "shot":
+                Shoot(window, rest);
                 break;
             case "key":
                 _ = ((Ui.SetupModel)model.Screen!).TakeKeyFile(rest);
@@ -85,6 +91,21 @@ public static class Program
                 File.WriteAllText(parts[0], ((Engine)typeof(Ui.AppModel).GetField("engine", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(model)!).Keys.Export(parts[1]));
                 break;
         }
+    }
+
+    /// <summary>Рисует окно в файл само, без экрана: так его видно и на невидимом рабочем столе. Поверх окна подсказки и меню не попадут.</summary>
+    private static void Shoot(Window window, string path)
+    {
+        var content = (FrameworkElement)window.Content;
+        var picture = new RenderTargetBitmap((int)content.ActualWidth, (int)content.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        var back = new DrawingVisual();
+        using (var stage = back.RenderOpen()) stage.DrawRectangle(window.Background, null, new Rect(0, 0, content.ActualWidth, content.ActualHeight));
+        picture.Render(back);
+        picture.Render(content);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(picture));
+        using (var file = File.Create(path + ".new")) encoder.Save(file);
+        File.Move(path + ".new", path, overwrite: true);
     }
 
     /// <summary>Группы, в которых «пользователь уже состоит».</summary>
