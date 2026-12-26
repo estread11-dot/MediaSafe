@@ -55,35 +55,39 @@ object Feed {
     /** После такого перерыва сообщения стоят отдельно. */
     private val SERIES_GAP = Duration.ofMinutes(15)
 
+    /** Материал и когда его добавили: в большом архиве пересчитывать это каждый раз дорого. */
+    private class Came(val tile: Tile, val at: LocalDateTime)
+
     /**
      * @param found материалы в любом порядке.
      * @param named подписывать категории: лента показывает всю группу.
      */
     fun lay(found: List<Tile>, named: Boolean, today: LocalDate = LocalDate.now()): List<FeedRow> {
-        val moments = found.associateWith { it.added }
-        val tiles = found.sortedWith(compareBy<Tile> { moments.getValue(it) }.thenBy { it.item.id })
+        val tiles = found.map { Came(it, it.added) }.sortedWith(compareBy<Came> { it.at }.thenBy { it.tile.item.id })
         val rows = ArrayList<FeedRow>(tiles.size + 16)
         var last: FeedRow.Message? = null
         var at = 0
         while (at < tiles.size) {
             val first = tiles[at]
-            val came = moments.getValue(first)
+            val day = first.at.toLocalDate()
             var count = 1
-            while (count < Mosaic.MOST && at + count < tiles.size && areTogether(first, tiles[at + count], came, moments.getValue(tiles[at + count - 1]), moments.getValue(tiles[at + count]))) count++
+            while (count < Mosaic.MOST && at + count < tiles.size && areTogether(first, tiles[at + count - 1], tiles[at + count])) count++
             val before = last
-            val goesOn = before != null && before.day == came.toLocalDate() && before.tiles[0].let { it.chatId == first.chatId && it.category == first.category } && Duration.between(moments.getValue(tiles[at - 1]), came) < SERIES_GAP
+            val goesOn = before != null && before.day == day && before.tiles[0].let { it.chatId == first.tile.chatId && it.category == first.tile.category } && Duration.between(tiles[at - 1].at, first.at) < SERIES_GAP
             if (before != null) rows[rows.lastIndex] = before.copy(isLast = !goesOn)
-            if (before == null || before.day != came.toLocalDate()) rows += FeedRow.Day(came.toLocalDate(), Words.day(came.toLocalDate(), today))
-            last = FeedRow.Message(came.toLocalDate(), tiles.subList(at, at + count).toList(), Words.clock(moments.getValue(tiles[at + count - 1])), named && !goesOn && first.category.isNotEmpty(), true)
+            if (before == null || before.day != day) rows += FeedRow.Day(day, Words.day(day, today))
+            last = FeedRow.Message(day, tiles.subList(at, at + count).map { it.tile }, Words.clock(tiles[at + count - 1].at), named && !goesOn && first.tile.category.isNotEmpty(), true)
             rows += last
             at += count
         }
         return rows
     }
 
-    private fun areTogether(first: Tile, next: Tile, came: LocalDateTime, before: LocalDateTime, after: LocalDateTime) =
-        first.isVisual && next.isVisual && first.chatId == next.chatId && first.category == next.category && first.item.comment == next.item.comment &&
-            Duration.between(before, after) <= ALBUM_GAP && came.toLocalDate() == after.toLocalDate()
+    private fun areTogether(first: Came, before: Came, next: Came): Boolean {
+        val (a, b) = first.tile to next.tile
+        return a.isVisual && b.isVisual && a.chatId == b.chatId && a.category == b.category && a.item.comment == b.item.comment &&
+            Duration.between(before.at, next.at) <= ALBUM_GAP && first.at.toLocalDate() == next.at.toLocalDate()
+    }
 
     /** В какие дни что добавляли. */
     fun days(tiles: List<Tile>): Map<LocalDate, DayContent> = tiles.sortedBy { it.item.addedAt.toInstant() }.groupBy { it.added.toLocalDate() }.mapValues { (_, all) -> DayContent(all.size, all.firstOrNull { it.isVisual }) }

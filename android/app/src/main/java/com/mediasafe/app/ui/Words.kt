@@ -19,6 +19,10 @@ object Words {
     private fun pattern(text: String): DateTimeFormatter = DateTimeFormatter.ofPattern(text, russian)
     private val typed = pattern("dd.MM.yyyy HH:mm")
     private val spokenDay = pattern("dd.MM.yyyy dd.MM.yy d MMMM yyyy")
+    private val clock = pattern("HH:mm")
+    private val nearDay = pattern("d MMMM")
+    private val farDay = pattern("d MMMM yyyy")
+    private val shortDate = pattern("dd.MM.yyyy")
 
     /** Правильное окончание: 1 файл, 2 файла, 5 файлов. */
     fun form(number: Int, one: String, few: String, many: String): String {
@@ -54,18 +58,17 @@ object Words {
 
     fun moment(time: OffsetDateTime, today: LocalDate = LocalDate.now()): String {
         val here = time.here()
-        val clock = here.format(pattern("HH:mm"))
-        return when {
-            here.toLocalDate() == today -> "сегодня, $clock"
-            here.toLocalDate() == today.minusDays(1) -> "вчера, $clock"
-            else -> here.format(pattern(if (here.year == today.year) "d MMMM, HH:mm" else "d MMMM yyyy, HH:mm"))
-        }
+        return when (val day = here.toLocalDate()) {
+            today -> "сегодня"
+            today.minusDays(1) -> "вчера"
+            else -> day(day, today)
+        } + ", " + clock(here)
     }
 
-    fun clock(time: LocalDateTime): String = time.format(pattern("HH:mm"))
+    fun clock(time: LocalDateTime): String = time.format(clock)
 
     /** Дата посреди ленты: «26 декабря», а для прошлых лет ещё и год. */
-    fun day(day: LocalDate, today: LocalDate = LocalDate.now()): String = day.format(pattern(if (day.year == today.year) "d MMMM" else "d MMMM yyyy"))
+    fun day(day: LocalDate, today: LocalDate = LocalDate.now()): String = day.format(if (day.year == today.year) nearDay else farDay)
 
     /** Заголовок календаря: «Декабрь 2026». */
     fun monthAndYear(month: YearMonth): String = "${month.month.getDisplayName(TextStyle.FULL_STANDALONE, russian).replaceFirstChar { it.uppercase(russian) }} ${month.year}"
@@ -104,7 +107,7 @@ object Words {
         return if (here.year == today.year) name else "$name ${here.year}"
     }
 
-    fun date(time: OffsetDateTime): String = time.here().format(pattern("dd.MM.yyyy"))
+    fun date(time: OffsetDateTime): String = time.here().format(shortDate)
 
     /** Дата в поле ввода. */
     fun typed(time: OffsetDateTime): String = time.here().format(typed)
