@@ -83,9 +83,23 @@ public sealed record CategoryCard : Card
     public bool Gone { get; set; }
 }
 
+/// <summary>Запасная группа архива: в неё копируется каждый файл на случай, если в основной что-то удалят случайно.</summary>
+public sealed record ReserveCard : Card
+{
+    /// <summary>Запасная группа у архива одна, поэтому и номер у карточки всегда этот.</summary>
+    public const string Only = "reserve";
+
+    public string Kind { get; set; } = "reserve";
+    public long Chat { get; set; }
+
+    /// <summary>Страховку отключили.</summary>
+    public bool Gone { get; set; }
+}
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ItemCard))]
 [JsonSerializable(typeof(CategoryCard))]
+[JsonSerializable(typeof(ReserveCard))]
 internal sealed partial class CardJson : JsonSerializerContext
 {
     /// <summary>Русские буквы пишутся как есть: так карточка занимает вдвое меньше.</summary>
@@ -113,6 +127,7 @@ public static class CardFile
         {
             ItemCard item => JsonSerializer.SerializeToUtf8Bytes(item with { Thumb = thumb.Length }, CardJson.Relaxed.ItemCard),
             CategoryCard category => JsonSerializer.SerializeToUtf8Bytes(category with { Thumb = thumb.Length }, CardJson.Relaxed.CategoryCard),
+            ReserveCard reserve => JsonSerializer.SerializeToUtf8Bytes(reserve, CardJson.Relaxed.ReserveCard),
             _ => throw new ArgumentException("Незнакомая карточка", nameof(card)),
         };
         var size = 4 + json.Length + thumb.Length;
@@ -144,6 +159,8 @@ public static class CardFile
                     return (item, Picture(item.Thumb));
                 case "category" when JsonSerializer.Deserialize(json, CardJson.Relaxed.CategoryCard) is { } category:
                     return (category, Picture(category.Thumb));
+                case "reserve" when JsonSerializer.Deserialize(json, CardJson.Relaxed.ReserveCard) is { } reserve:
+                    return (reserve, []);
                 default:
                     return null;
             }

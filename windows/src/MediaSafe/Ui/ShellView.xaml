@@ -483,7 +483,10 @@
                         <TextBlock x:Name="CountText" Text="{Binding Badge}" Foreground="White" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock x:Name="Title" Style="{StaticResource Name}" Text="{Binding Title}" />
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" x:Name="Shield" Style="{StaticResource Glyph}" Text="&#xEA18;" FontSize="13" Foreground="{DynamicResource Green}" Margin="6,1,2,0" ToolTip="{Binding Insurance}" Visibility="{Binding IsInsured, Converter={StaticResource Visible}}" />
+                            <TextBlock x:Name="Title" Style="{StaticResource Name}" Text="{Binding Title}" />
+                        </DockPanel>
                         <TextBlock x:Name="Note" Style="{StaticResource OneLine}" Text="{Binding About}" Margin="0,2,0,0" />
                     </StackPanel>
                 </DockPanel>
@@ -507,6 +510,7 @@
                     <Setter TargetName="Title" Property="Foreground" Value="White" />
                     <Setter TargetName="Note" Property="Foreground" Value="{DynamicResource ActiveSub}" />
                     <Setter TargetName="Arrow" Property="Foreground" Value="White" />
+                    <Setter TargetName="Shield" Property="Foreground" Value="White" />
                     <Setter TargetName="Arrow" Property="ui:Look.Hover" Value="#29FFFFFF" />
                     <Setter TargetName="Count" Property="Background" Value="White" />
                     <Setter TargetName="CountText" Property="Foreground" Value="{DynamicResource Active}" />
@@ -578,6 +582,13 @@
                             <TextBlock Style="{StaticResource Small}" Foreground="{DynamicResource WarnText}" Text="Ключ восстановления ещё не сохранён" VerticalAlignment="Center" />
                         </DockPanel>
                     </Border>
+                    <Border DockPanel.Dock="Bottom" Background="{DynamicResource WarnSoft}" BorderBrush="{DynamicResource Back}" BorderThickness="0,0,0,1" Visibility="{Binding NeedsInsurance, Converter={StaticResource Visible}}">
+                        <DockPanel Margin="16,8,4,8">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28" ui:Look.Glyph="&#xE711;" ui:Look.GlyphSize="10" Foreground="{DynamicResource WarnText}" Command="{Binding SkipInsuranceCommand}" ui:Look.Hover="#1F000000" ui:Look.Pressed="#33000000" AutomationProperties.Name="Не страховать" ToolTip="Не страховать" />
+                            <Button DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Height="32" Padding="8,0" Content="Застраховать" Command="{Binding OpenInsuranceCommand}" ui:Look.Hover="#1F000000" ui:Look.Pressed="#33000000" />
+                            <TextBlock Style="{StaticResource Small}" Foreground="{DynamicResource WarnText}" Text="Случайно удалённое в Telegram не вернуть" VerticalAlignment="Center" />
+                        </DockPanel>
+                    </Border>
                     <Button DockPanel.Dock="Bottom" Style="{StaticResource RowButton}" Height="48" Padding="20,0" ui:Look.Glyph="&#xE902;" Foreground="{DynamicResource Link}" Content="Добавить группу или канал" Command="{Binding AddGroupCommand}" />
                     <ListBox x:Name="PlaceList" Style="{StaticResource PlainList}" ItemsSource="{Binding Places}" SelectedItem="{Binding Place}" AllowDrop="True" DragOver="OnPlaceDragOver" Drop="OnPlaceDrop" />
                 </DockPanel>
@@ -611,6 +622,9 @@
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding Status.Action}" Value="Retry">
                                         <Setter Property="Content" Value="Попробовать снова" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Status.Action}" Value="Rescue">
+                                        <Setter Property="Content" Value="Восстановить" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -849,6 +863,7 @@
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE902;" Content="Добавить группу" Command="{Binding AddGroupCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE710;" Content="Новая категория" Command="{Binding AddCategoryCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления" Command="{Binding SaveKeyCommand}" />
+                        <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xEA18;" Content="Страховка от удаления" Command="{Binding OpenInsuranceCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE890;" Content="Что видит Telegram" Command="{Binding ShowPrivacyCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE91B;" Content="Обои" Command="{Binding OpenGalleryCommand}" />
                         <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE713;" Content="Настройки" Command="{Binding OpenSettingsCommand}" />

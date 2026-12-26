@@ -263,6 +263,42 @@ public sealed class ShellTests : LabTests
     });
 
     [Fact]
+    public Task Insurance_is_offered_and_a_deleted_group_is_rescued() => OnScreen(async () =>
+    {
+        var (device, chat, shell) = await Filled();
+        await See(shell, () => shell.NeedsInsurance, "предложена страховка");
+        shell.OpenInsuranceCommand.Execute(null);
+        var insurance = Asked<InsuranceModel>();
+        var row = Assert.Single(insurance.Rows);
+        Assert.Equal(("Не застрахована", false), (row.State, row.IsInsured));
+        await insurance.InsureCommand.ExecuteAsync(row);
+        Assert.Equal(("", true), (insurance.Error, row.IsInsured));
+        await Until(() =>
+        {
+            insurance.Refresh();
+            return row.State.StartsWith("Застрахована");
+        }, "всё скопировано");
+        await See(shell, () => !shell.NeedsInsurance && ((ArchiveRow)shell.Places[0]).IsInsured, "предложение исчезло");
+
+        // Запасную группу среди обычных не предлагаем.
+        var picker = new PickerModel(device.Engine);
+        await picker.Load();
+        Assert.DoesNotContain(picker.Rows, known => known.Title.Contains("запасная"));
+
+        // Группу удалили целиком в самом Telegram.
+        device.Td.DeleteByHand(chat);
+        await See(shell, () => shell.Status.Action == StatusAction.Rescue, "программа заметила беду");
+        shell.Status.ActCommand.Execute(null);
+        var question = Asked<QuestionModel>();
+        await question.AgreeCommand.ExecuteAsync(null);
+        Assert.Equal("", question.Error);
+        await See(shell, () => Items(shell).Count == 5, "всё на месте");
+        await See(shell, () => shell.Status.Action == StatusAction.None, $"беды больше нет, а видно: {shell.Status.Title} {shell.Status.Text}");
+        Assert.Equal("Мой архив", shell.Places[0].Title);
+        Assert.Equal(3, shell.Places.OfType<CategoryRow>().Count());
+    });
+
+    [Fact]
     public Task A_damaged_photo_is_called_damaged() => OnScreen(async () =>
     {
         var (device, chat) = await NewArchive();

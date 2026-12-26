@@ -10,7 +10,7 @@ namespace MediaSafe.Ui;
 /// <summary>Всё, что видно в окне: первый запуск, замок или главная часть, а поверх них — окошки.</summary>
 public sealed partial class AppModel : ObservableObject
 {
-    private static readonly TimeSpan NoticeTime = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan NoticeTime = TimeSpan.FromSeconds(6), LongNoticeTime = TimeSpan.FromSeconds(20);
 
     private readonly Engine engine;
     private readonly Themes themes;
@@ -42,6 +42,10 @@ public sealed partial class AppModel : ObservableObject
         (this.engine, this.themes, this.time) = (engine, themes, time);
         touched = handled = time.GetUtcNow();
         engine.Keys.Changed += _ => dispatcher.BeginInvoke(ShowScreen);
+        engine.Reserve.Restored += (chatId, count) => dispatcher.BeginInvoke(() =>
+        {
+            if (Screen is ShellModel && engine.Catalog.Find(chatId) is { } archive) Tell($"Из группы «{archive.Title}» в самом Telegram удалили {Words.Items(count)}. Программа вернула всё из запасной группы.", null, LongNoticeTime);
+        });
         timer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => Tick(), dispatcher);
         ShowScreen();
         timer.Start();
@@ -126,7 +130,9 @@ public sealed partial class AppModel : ObservableObject
         (Dialog, Notice, NoticeFile) = (null, "", null);
     }
 
-    private void Tell(string text, string? file) => (Notice, NoticeFile, noticeUntil) = (text, file, time.GetUtcNow() + NoticeTime);
+    private void Tell(string text, string? file) => Tell(text, file, NoticeTime);
+
+    private void Tell(string text, string? file, TimeSpan patience) => (Notice, NoticeFile, noticeUntil) = (text, file, time.GetUtcNow() + patience);
 
     [RelayCommand]
     private void ShowFile()

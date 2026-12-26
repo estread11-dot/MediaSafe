@@ -58,12 +58,15 @@ public sealed class Engine
         Originals = new Originals(Keys, Catalog, Outbox, Cache, Depot);
         Importer = new Importer(Keys, Packer, Twins, Outbox, new Ledger(paths.Import));
         Saver = new Saver(Originals);
+        Reserve = new Reserve(Catalog, Account, Chats, Depot, Synchronizer, time);
         Papers = new Wallpapers(Options, new PaperStore(paths.Papers, cipher), new Backgrounds(td, Account));
 
         Uploader.Posted += Synchronizer.Note;
         Uploader.Posted += Twins.Note;
+        Uploader.Posted += (_, file) => Reserve.Note(file);
         Outbox.Removed += Uploader.Drop;
         Synchronizer.Noted += looking.Ring;
+        Synchronizer.Noted += Reserve.Wake;
         Synchronizer.Returned += (chatId, message) => Depot.Delete(chatId, [message]).Watch("Запоздалый файл удалённого материала");
         Synchronizer.OriginalsGone += DropEdits;
         Account.State.Changed += _ => looking.Ring();
@@ -75,7 +78,12 @@ public sealed class Engine
         };
         Chats.LookChanged += chatId =>
         {
-            if (Catalog.Find(chatId) is not null) Task.Run(() => Try(async () => await Meet(await Chats.Find(chatId).ConfigureAwait(false)).ConfigureAwait(false))).Watch("Логотип группы");
+            if (Catalog.Find(chatId) is not null) Task.Run(() => Try(async () =>
+            {
+                var info = await Chats.Find(chatId).ConfigureAwait(false);
+                Place(chatId, info);
+                await Meet(info).ConfigureAwait(false);
+            })).Watch("Вид группы");
         };
         Keys.Changed += _ => OnLock();
     }
@@ -121,6 +129,7 @@ public sealed class Engine
     public Importer Importer { get; }
     public Saver Saver { get; }
     public Wallpapers Papers { get; }
+    public Reserve Reserve { get; }
 
     /// <summary>Что известно о группе по последней сверке. Null, если пользователя в ней больше нет.</summary>
     public bool TryPlace(long chatId, out ChatInfo? info) => places.TryGetValue(chatId, out info);
@@ -142,6 +151,7 @@ public sealed class Engine
             Task.Run(() => Uploader.Run(stopping.Token)),
             Task.Run(() => Follow(stopping.Token)),
             Task.Run(() => FetchPapers(stopping.Token)),
+            Task.Run(() => Reserve.Run(stopping.Token)),
             Task.Run(() => SaveCatalog(stopping.Token)));
     }
 
@@ -215,6 +225,55 @@ public sealed class Engine
         Catalog.Change(info.Id, known => known with { Face = picture, FaceKey = info.PhotoKey });
     }
 
+    /// <summary>
+    /// Страховка от случайного удаления: заводит запасную закрытую группу. Дальше в неё копируется каждый файл.
+    /// О запасной группе знают все устройства с этим архивом.
+    /// </summary>
+    public async Task Insure(long chatId)
+    {
+        if (Catalog.Find(chatId) is not { } archive || archive.ReserveId != 0 && !Reserve.ViewOf(chatId).IsLost) return;
+        const string mark = ", запасная";
+        var title = archive.Title.Length > 128 - mark.Length ? archive.Title[..(128 - mark.Length)] : archive.Title;
+        var reserve = await Chats.CreateReserve(title + mark).ConfigureAwait(false);
+        Catalog.Change(chatId, known => known with { Copies = known.Copies.Clear() });
+        Packer.Send(chatId, new ReserveCard { Id = ReserveCard.Only, Chat = reserve.Id }, []);
+        await Reserve.Begin(chatId).ConfigureAwait(false);
+    }
+
+    /// <summary>Отключает страховку. Сама запасная группа остаётся в Telegram.</summary>
+    public void Uninsure(long chatId)
+    {
+        if (Catalog.Find(chatId) is { Reserve.Card: var card, ReserveId: not 0 }) Packer.Send(chatId, card with { Gone = true }, []);
+    }
+
+    /// <summary>
+    /// Группу удалили целиком. Архив переезжает в запасную: она становится основной, а для неё заводится новая
+    /// запасная. Ничего не скачивается и не загружается.
+    /// </summary>
+    /// <exception cref="TdError">Запасной группы тоже нет, или нет связи.</exception>
+    public async Task Rescue(long chatId)
+    {
+        if (Catalog.Find(chatId) is not { ReserveId: not 0 and var reserve }) return;
+        if (!await Reserve.Look(chatId).ConfigureAwait(false) || Catalog.Find(chatId) is not { } archive) throw new TdError(400, "Chat not found");
+        await Chats.Promote(reserve, archive.Title).ConfigureAwait(false);
+        Outbox.Move(chatId, reserve);
+        // Прежняя группа не принимала файлы, и отправка сделала перерыв. В новую можно сразу.
+        Uploader.Retry();
+        var queued = Outbox.Items.Where(shipment => shipment.ChatId == reserve).SelectMany(shipment => shipment.Files).Select(file => file.Name).ToHashSet();
+        bool IsKept(string file) => archive.Copies.ContainsKey(file) || queued.Contains(file);
+        Catalog.Move(chatId, archive with
+        {
+            ChatId = reserve, Files = archive.Copies, Copies = archive.Copies.Clear(), Reserve = null, Newest = 0, IsComplete = false,
+            Items = archive.Items.RemoveRange(archive.Items.Where(item => !IsKept(item.Value.File)).Select(item => item.Key)),
+            Categories = archive.Categories.RemoveRange(archive.Categories.Where(item => !IsKept(item.Value.File)).Select(item => item.Key)),
+        });
+        places.TryRemove(chatId, out _);
+        Save();
+        if (await Chats.Find(reserve).ConfigureAwait(false) is { } info) Place(reserve, info);
+        Look();
+        await Insure(reserve).ConfigureAwait(false);
+    }
+
     /// <summary>Стирает материал из Telegram вместе со всеми его карточками. Вернуть его будет нельзя.</summary>
     /// <exception cref="TdError">Удалить не получилось. Материал тогда остаётся на месте целиком.</exception>
     public async Task Erase(long chatId, ItemCard item)
@@ -230,13 +289,16 @@ public sealed class Engine
         var messages = names.Where(archive.Files.ContainsKey).Select(name => archive.Files[name]).Concat(MessagesOf(waiting)).ToHashSet();
         // Часть могла и дойти, а ответ об этом потеряться. Тогда её надо поискать в самой группе.
         var tried = waiting.SelectMany(shipment => shipment.Files.Where(file => file is { Tried: true, MessageId: 0 }).Select(file => (Name: DocName.Parse(file.Name)!.Value, shipment.Created))).ToList();
-        if ((messages.Count > 0 || tried.Count > 0) && !Account.Online.Value) throw new TdError(0, "Нет связи");
+        if ((messages.Count > 0 || tried.Count > 0 || archive.ReserveId != 0) && !Account.Online.Value) throw new TdError(0, "Нет связи");
         foreach (var (name, created) in tried)
             if (await Depot.Find(chatId, name, created).ConfigureAwait(false) is { } found) messages.Add(found.MessageId);
-        if (messages.Count > 0) await Depot.Delete(chatId, messages).ConfigureAwait(false);
-
-        // С этой минуты всё, что ещё придёт в группу от этого материала, стирается само.
-        Synchronizer.Bury(item.Id, names);
+        await Reserve.Forget(chatId, names, async () =>
+        {
+            messages.UnionWith(Synchronizer.DoublesOf(chatId, names));
+            if (messages.Count > 0) await Depot.Delete(chatId, messages).ConfigureAwait(false);
+            // С этой минуты всё, что ещё придёт в группу от этого материала, стирается само.
+            Synchronizer.Bury(item.Id, names);
+        }).ConfigureAwait(false);
         // Пока удаляли, могло уйти что-то ещё. То, что уходит прямо сейчас, остановит сама отправка.
         var left = waiting.Select(shipment => Outbox.Remove(shipment.Id)).OfType<Shipment>().ToList();
         var arrived = Catalog.Find(chatId)?.Files ?? archive.Files;

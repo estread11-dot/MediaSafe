@@ -43,7 +43,8 @@ public sealed partial class PickerModel(Engine engine) : DialogModel
         (IsLoading, Empty) = (true, "");
         try
         {
-            var connected = engine.Catalog.All.Select(archive => archive.ChatId).ToHashSet();
+            // Запасные группы выбирать незачем: программа работает с ними сама.
+            var connected = engine.Catalog.All.SelectMany(archive => new[] { archive.ChatId, archive.ReserveId }).ToHashSet();
             all = [.. (await engine.Chats.List()).Where(chat => !connected.Contains(chat.Id)).Select(chat => new ChatRow(chat))];
             Filter();
         }

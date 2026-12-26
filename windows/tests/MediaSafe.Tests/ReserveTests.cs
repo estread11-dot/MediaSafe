@@ -1,0 +1,214 @@
+using MediaSafe.Fakes;
+using MediaSafe.Telegram;
+using MediaSafe.Vault;
+
+namespace MediaSafe.Tests;
+
+/// <summary>Страховка: запасная группа возвращает то, что удалили мимо программы, и не возвращает удалённое нарочно.</summary>
+public sealed class ReserveTests : LabTests
+{
+    private FakeChat ReserveOf(Device device, FakeChat chat) => Cloud.Chats.Single(known => known.ChatId == device.Archive(chat).ReserveId);
+
+    private static IEnumerable<string> Names(FakeChat chat) => chat.Messages.Select(message => message.Name).Order();
+
+    /// <summary>В обеих группах лежит одно и то же, и ни одного файла дважды.</summary>
+    private async Task Same(Device device, FakeChat chat)
+    {
+        await Sent(device);
+        await Until(() => Names(chat).SequenceEqual(Names(ReserveOf(device, chat))), "группы совпали");
+        Assert.Equal(chat.Messages.Count, chat.Messages.Select(message => message.Name).Distinct().Count());
+        await Until(() => device.Engine.Reserve.ViewOf(chat.ChatId) is { Left: 0, IsLost: false, Trouble: null }, "страховка довольна");
+    }
+
+    private async Task<(Device Device, FakeChat Chat)> Insured(params string[] names)
+    {
+        var (device, chat) = await NewArchive();
+        foreach (var name in names) await Pack(device, chat, Source(name));
+        await Sent(device);
+        await Until(() => device.Archive(chat).IsComplete, "группа просмотрена");
+        await device.Engine.Insure(chat.ChatId);
+        await Same(device, chat);
+        return (device, chat);
+    }
+
+    private async Task<Device> Second(Device first, FakeChat chat, int items)
+    {
+        var device = await NewDevice("второе устройство");
+        device.Engine.Keys.Import(first.Engine.Keys.Export(Device.Password), Device.Password, Device.Password);
+        await device.Connect(chat);
+        await Until(() => device.Archive(chat) is { ReserveId: not 0 } archive && archive.Items.Count == items, "архив на втором устройстве");
+        return device;
+    }
+
+    private static long[] MessagesOf(FakeChat chat, Archive archive, ItemCard item) =>
+        [.. chat.Messages.Where(message => message.Name.StartsWith(item.Id) || message.Name == archive.Items[item.Id].File).Select(message => message.Id)];
+
+    [Fact]
+    public async Task Everything_is_copied_inside_telegram_and_nothing_is_uploaded_twice()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4");
+        var reserve = ReserveOf(device, chat);
+        Assert.Equal(("Мой архив, запасная", true), (reserve.Title, reserve.Archived));
+        // Три отправки: два материала по два файла и карточка о запасной группе.
+        Assert.Equal(5, device.Td.RequestsOf("sendMessage").Count);
+        await Pack(device, chat, Source("Ещё одна.jpg"));
+        await Same(device, chat);
+        Assert.Equal(7, device.Td.RequestsOf("sendMessage").Count);
+        Assert.All(device.Td.RequestsOf("forwardMessages"), request => Assert.True(request.Bool("send_copy")));
+    }
+
+    [Fact]
+    public async Task What_was_deleted_in_telegram_by_mistake_comes_back()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4", "Пёс.jpg");
+        var returned = new List<int>();
+        device.Engine.Reserve.Restored += (_, count) => returned.Add(count);
+        var archive = device.Archive(chat);
+        var (fox, dog) = (device.Item(chat, "Лиса.jpg")!, device.Item(chat, "Пёс.jpg")!);
+        device.Td.DeleteByHand(chat, [.. MessagesOf(chat, archive, fox), .. MessagesOf(chat, archive, dog)]);
+        await Until(() => device.Archive(chat).Items.Count == 1, "программа заметила удаление");
+        await Until(() => device.Archive(chat).Items.Count == 3 && returned.Count == 1, "материалы вернулись");
+        Assert.Equal([2], returned);
+        await Same(device, chat);
+        device.Engine.Cache.Clear();
+        Assert.Equal(Content("Лиса.jpg", 200_000), device.Read(chat, device.Item(chat, "Лиса.jpg")!));
+        Assert.Equal(fox.AddedAt, device.Item(chat, "Лиса.jpg")!.AddedAt);
+        // Заново ничего не загружалось.
+        Assert.Equal(7, device.Td.RequestsOf("sendMessage").Count);
+    }
+
+    [Fact]
+    public async Task Even_a_cleared_history_comes_back()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4");
+        device.Engine.AddCategory(chat.ChatId, "Лисы");
+        await Same(device, chat);
+        var before = Names(chat).ToList();
+        device.Td.DeleteByHand(chat, [.. chat.Messages.Select(message => message.Id)]);
+        await Until(() => chat.Messages.Count == before.Count, "всё вернулось");
+        Assert.Equal(before, Names(chat));
+        await Until(() => device.Archive(chat).Items.Count == 2 && device.Archive(chat).LiveCategories.Any(), "и материалы, и категория");
+        await Same(device, chat);
+    }
+
+    [Fact]
+    public async Task What_was_deleted_on_purpose_stays_deleted_everywhere()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4", "Пёс.jpg");
+        var second = await Second(device, chat, 3);
+        var count = chat.Messages.Count;
+        await device.Engine.Erase(chat.ChatId, device.Item(chat, "Лиса.jpg")!);
+        await second.Engine.Erase(chat.ChatId, second.Item(chat, "Пёс.jpg")!);
+        foreach (var known in new[] { device, second }) await Until(() => known.Archive(chat).Items.Count == 1, "удалено на обоих устройствах");
+        // Этого времени страховке хватило бы, чтобы вернуть удалённое несколько раз.
+        await Task.Delay(2500);
+        Assert.Equal(count - 4, chat.Messages.Count);
+        Assert.Equal(count - 4, ReserveOf(device, chat).Messages.Count);
+        Assert.Equal(["Прыжок.mp4"], second.Archive(chat).Items.Values.Select(held => held.Card.Name));
+    }
+
+    [Fact]
+    public async Task Two_devices_do_not_bring_back_the_same_twice()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4");
+        var second = await Second(device, chat, 2);
+        var before = Names(chat).ToList();
+        device.Td.DeleteByHand(chat, [.. chat.Messages.Select(message => message.Id)]);
+        foreach (var known in new[] { device, second }) await Until(() => known.Archive(chat).Items.Count == 2, "вернулось");
+        await Until(() => Names(chat).SequenceEqual(before), "лишних копий нет");
+        foreach (var known in new[] { device, second }) await Until(() => known.Archive(chat).Items.Count == 2, "после уборки всё на месте");
+        // Удаление после этого не оставляет в группе ничего.
+        await device.Engine.Erase(chat.ChatId, device.Item(chat, "Лиса.jpg")!);
+        await Until(() => chat.Messages.Count == before.Count - 2, "удалено без остатка");
+    }
+
+    [Fact]
+    public async Task Deletion_noticed_after_unlocking_is_undone_too()
+    {
+        var (device, chat) = await Insured("Лиса.jpg");
+        var ids = chat.Messages.Select(message => message.Id).ToList();
+        device.Engine.Lock();
+        device.Td.DeleteByHand(chat, ids);
+        await Task.Delay(300);
+        Assert.Empty(chat.Messages);
+        Assert.True(device.Engine.Keys.Unlock(Device.Password));
+        await Until(() => device.Archive(chat).Items.Count == 1 && chat.Messages.Count == ids.Count, "вернулось после открытия");
+    }
+
+    [Fact]
+    public async Task A_group_deleted_as_a_whole_is_replaced_by_the_reserve()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4");
+        var foxes = device.Engine.AddCategory(chat.ChatId, "Лисы");
+        await Same(device, chat);
+        var reserve = ReserveOf(device, chat);
+        // Пока связи нет, в очередь встаёт ещё один снимок, и тут группу удаляют.
+        Cloud.Online = false;
+        device.Td.SetOnline(false);
+        await Until(() => !device.Engine.Account.Online.Value, "связи нет");
+        await Pack(device, chat, Source("Опоздавший.jpg"), foxes);
+        device.Td.DeleteByHand(chat);
+        Cloud.Online = true;
+        device.Td.SetOnline(true);
+        await Until(() => device.Engine.TryPlace(chat.ChatId, out var info) && info is null, "программа заметила, что группы нет");
+
+        await device.Engine.Rescue(chat.ChatId);
+        Assert.Null(device.Engine.Catalog.Find(chat.ChatId));
+        var moved = device.Engine.Catalog.Find(reserve.ChatId)!;
+        Assert.Equal(["Лиса.jpg", "Опоздавший.jpg", "Прыжок.mp4"], moved.Items.Values.Select(held => held.Card.Name).Order());
+        Assert.Equal(("Мой архив", false), (reserve.Title, reserve.Archived));
+        await Same(device, reserve);
+        // У новой основной группы своя новая запасная.
+        Assert.NotEqual(reserve.ChatId, device.Archive(reserve).ReserveId);
+        Assert.Equal(Content("Опоздавший.jpg", 200_000), device.Read(reserve, device.Item(reserve, "Опоздавший.jpg")!));
+        Assert.Equal("Лисы", Assert.Single(device.Archive(reserve).LiveCategories).Name);
+    }
+
+    [Fact]
+    public async Task A_lost_reserve_is_noticed_and_can_be_made_again()
+    {
+        var (device, chat) = await Insured("Лиса.jpg");
+        var old = ReserveOf(device, chat);
+        device.Td.DeleteByHand(old);
+        await Pack(device, chat, Source("Пёс.jpg"));
+        await Sent(device);
+        await Until(() => device.Engine.Reserve.ViewOf(chat.ChatId).Trouble is not null, "копировать некуда");
+        await device.Engine.Reserve.Look(chat.ChatId);
+        Assert.True(device.Engine.Reserve.ViewOf(chat.ChatId).IsLost);
+        await device.Engine.Insure(chat.ChatId);
+        Assert.NotEqual(old.ChatId, device.Archive(chat).ReserveId);
+        await Same(device, chat);
+    }
+
+    [Fact]
+    public async Task When_telegram_asks_to_wait_copying_waits()
+    {
+        var (device, chat) = await Insured("Лиса.jpg");
+        Cloud.CopyRefusal = (429, "Too Many Requests: retry after 20");
+        await Pack(device, chat, Source("Пёс.jpg"));
+        await Sent(device);
+        await Until(() => device.Engine.Reserve.ViewOf(chat.ChatId).Trouble is { Reason: RefusalReason.Busy }, "просят подождать");
+        var asked = device.Td.RequestsOf("forwardMessages").Count;
+        device.Engine.Reserve.Wake();
+        await Task.Delay(200);
+        Assert.Equal(asked, device.Td.RequestsOf("forwardMessages").Count);
+        Cloud.CopyRefusal = null;
+        await Same(device, chat);
+    }
+
+    [Fact]
+    public async Task Insurance_can_be_turned_off()
+    {
+        var (device, chat) = await Insured("Лиса.jpg");
+        var reserve = ReserveOf(device, chat);
+        device.Engine.Uninsure(chat.ChatId);
+        Assert.Equal(0, device.Archive(chat).ReserveId);
+        await Sent(device);
+        var count = reserve.Messages.Count;
+        device.Td.DeleteByHand(chat, MessagesOf(chat, device.Archive(chat), device.Item(chat, "Лиса.jpg")!));
+        await Until(() => device.Archive(chat).Items.IsEmpty, "удалено");
+        await Task.Delay(1500);
+        Assert.Empty(device.Archive(chat).Items);
+        Assert.Equal(count, reserve.Messages.Count);
+    }
+}

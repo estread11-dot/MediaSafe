@@ -46,6 +46,12 @@ public sealed record Archive
     /// </summary>
     public ImmutableDictionary<string, string> Old { get; set; } = ImmutableDictionary<string, string>.Empty;
 
+    /// <summary>Запасная группа, если она есть.</summary>
+    public Held<ReserveCard>? Reserve { get; set; }
+
+    /// <summary>Что лежит в запасной группе: имя файла и номер сообщения.</summary>
+    public ImmutableDictionary<string, long> Copies { get; set; } = ImmutableDictionary<string, long>.Empty;
+
     /// <summary>Самое новое из просмотренных сообщений.</summary>
     public long Newest { get; set; }
 
@@ -54,6 +60,12 @@ public sealed record Archive
 
     [JsonIgnore]
     public IEnumerable<CategoryCard> LiveCategories => Categories.Values.Select(held => held.Card).Where(card => !card.Gone).OrderBy(card => card.Order).ThenBy(card => card.Name, StringComparer.CurrentCultureIgnoreCase);
+
+    /// <summary>
+    /// Номер запасной группы, ноль — страховки нет. Сама запасная группа тоже хранит карточку о себе, и если
+    /// открыть её как обычную, запасной для самой себя она не считается.
+    /// </summary>
+    [JsonIgnore] public long ReserveId => Reserve is { Card: { Gone: false, Chat: var chat } } && chat != ChatId ? chat : 0;
 
     /// <summary>Номер категории материала. Пустой, если её удалили или карточка категории ещё не пришла.</summary>
     public string CategoryOf(ItemCard item) => Categories.TryGetValue(item.Category, out var held) && !held.Card.Gone ? item.Category : "";
@@ -77,6 +89,7 @@ public sealed record Archive
     {
         ItemCard item => Settle(Items.GetValueOrDefault(item.Id), new Held<ItemCard>(item, file), (archive, held) => archive with { Items = archive.Items.SetItem(item.Id, held) }),
         CategoryCard category => Settle(Categories.GetValueOrDefault(category.Id), new Held<CategoryCard>(category, file), (archive, held) => archive with { Categories = archive.Categories.SetItem(category.Id, held) }),
+        ReserveCard reserve => Settle(Reserve, new Held<ReserveCard>(reserve, file), (archive, held) => archive with { Reserve = held }),
         _ => this,
     };
 
@@ -209,6 +222,18 @@ public sealed class Catalog(string path)
             if (!archives.ContainsKey(chatId)) return;
             archives = archives.Remove(chatId);
             order = order.Remove(chatId);
+            version++;
+        }
+    }
+
+    /// <summary>Архив переехал в другую группу. Место в списке у него прежнее.</summary>
+    public void Move(long chatId, Archive next)
+    {
+        lock (gate)
+        {
+            if (!archives.ContainsKey(chatId)) return;
+            archives = archives.Remove(chatId).SetItem(next.ChatId, next);
+            order = [.. order.Where(known => known != next.ChatId).Select(known => known == chatId ? next.ChatId : known)];
             version++;
         }
     }

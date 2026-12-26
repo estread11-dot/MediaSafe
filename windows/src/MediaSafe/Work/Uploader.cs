@@ -156,7 +156,7 @@ public sealed class Uploader(Outbox outbox, Account account, IDepot depot, Cache
             }
             else
             {
-                if (!file.Tried) outbox.Update(shipment = shipment with { Files = shipment.Files.SetItem(i, file = file with { Tried = true }) });
+                if (!file.Tried && !outbox.Update(shipment = shipment with { Files = shipment.Files.SetItem(i, file = file with { Tried = true }) })) return;
                 switch (await Send(shipment, file, sent, stop).ConfigureAwait(false))
                 {
                     case SendResult.Dropped:
@@ -193,7 +193,7 @@ public sealed class Uploader(Outbox outbox, Account account, IDepot depot, Cache
         try
         {
             // Удалить могли и за миг до этого.
-            if (outbox.Items.All(item => item.Id != shipment.Id)) return new SendResult.Dropped();
+            if (!IsQueued(shipment)) return new SendResult.Dropped();
             return await depot.Send(shipment.ChatId, outbox.PathOf(shipment, file), done => Show(new UploadView { Phase = UploadPhase.Working, Current = shipment.Id, Done = sent + done }), drop.Token, stop).ConfigureAwait(false);
         }
         finally
@@ -212,8 +212,12 @@ public sealed class Uploader(Outbox outbox, Account account, IDepot depot, Cache
         blocked.TryRemove(shipment.Id, out _);
     }
 
+    private bool IsQueued(Shipment shipment) => outbox.Items.Any(item => item.Id == shipment.Id && item.ChatId == shipment.ChatId);
+
     private void Handle(Refusal refusal, Shipment shipment)
     {
+        // Отказала прежняя группа, а отправка уже ждёт в новой. К новой этот отказ не относится.
+        if (!IsQueued(shipment)) return;
         var now = time.GetUtcNow();
         switch (refusal.Reason)
         {

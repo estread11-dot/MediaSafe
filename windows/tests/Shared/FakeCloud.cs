@@ -18,7 +18,7 @@ public sealed class FakeMessage
 public sealed class FakeChat
 {
     public long Number { get; init; }
-    public string Title { get; init; } = "";
+    public string Title { get; set; } = "";
     public bool Channel { get; init; }
     public string Status { get; set; } = "chatMemberStatusCreator";
     public string Address { get; set; } = "";
@@ -133,6 +133,23 @@ public sealed class FakeCloud
         }
     }
 
+    /// <summary>Копия сообщения в другой группе: файл на сервере тот же, заново его никто не загружал.</summary>
+    public FakeMessage Copy(FakeChat from, FakeMessage message, FakeChat to)
+    {
+        lock (Gate)
+        {
+            var id = ++to.Last << 20;
+            File.Copy(PathOf(from, message.Id), PathOf(to, id));
+            var copy = new FakeMessage { Id = id, Name = message.Name, Size = message.Size, Date = Now.ToUnixTimeSeconds() };
+            to.Messages.Add(copy);
+            Save();
+            return copy;
+        }
+    }
+
+    /// <summary>Отказ, которым сервер отвечает на копирование. Null — копирует.</summary>
+    public (int Code, string Text)? CopyRefusal { get; set; }
+
     public void Delete(FakeChat chat, long id)
     {
         lock (Gate)
@@ -238,7 +255,7 @@ public sealed class FakeTdlib : ITdTransport
         using var document = JsonDocument.Parse(request);
         var message = document.RootElement.Clone();
         // Без связи TDLib не отказывает, а молча ждёт, когда она появится.
-        if (!dead && !cloud.Online && message.Type() is "searchChatMessages" or "downloadFile" or "deleteMessages" or "getMessages" or "createNewSupergroupChat" or "getInstalledBackgrounds" or "searchBackground")
+        if (!dead && !cloud.Online && message.Type() is "searchChatMessages" or "downloadFile" or "deleteMessages" or "getMessages" or "createNewSupergroupChat" or "getInstalledBackgrounds" or "searchBackground" or "forwardMessages")
         {
             postponed.Enqueue(request);
             return;
@@ -306,7 +323,7 @@ public sealed class FakeTdlib : ITdTransport
                 foreach (var chat in Known().Where(chat => chat.Archived == archive)) Announce(chat);
                 return Error(404, "Not Found");
             case "getChat":
-                return Find(message.Long("chat_id")) is { } asked ? Chat(asked).Text() : Error(400, "Chat not found");
+                return met.ContainsKey(message.Long("chat_id")) && Known().FirstOrDefault(chat => chat.ChatId == message.Long("chat_id")) is { } asked ? Chat(asked).Text() : Error(400, "Chat not found");
             case "getSupergroup":
                 return Known().FirstOrDefault(chat => chat.Number == message.Long("supergroup_id")) is { } super ? Supergroup(super).Text() : Error(400, "Supergroup not found");
             case "createNewSupergroupChat":
@@ -315,6 +332,19 @@ public sealed class FakeTdlib : ITdTransport
                 return Chat(created).Text();
             case "sendMessage":
                 return SendMessage(message);
+            case "forwardMessages":
+                return Forward(message);
+            case "addChatToList":
+                if (Find(message.Long("chat_id")) is not { } listed) return Error(400, "Chat not found");
+                listed.Archived = message.Obj("chat_list")?.Type() == "chatListArchive";
+                cloud.Save();
+                return Ok;
+            case "setChatTitle":
+                if (Find(message.Long("chat_id")) is not { } renamed) return Error(400, "Chat not found");
+                renamed.Title = message.Str("title");
+                cloud.Save();
+                Tell(null, Td.Make("updateChatTitle", ("chat_id", renamed.ChatId), ("title", renamed.Title)));
+                return Ok;
             case "searchChatMessages":
                 return Search(message);
             case "getMessage":
@@ -424,6 +454,63 @@ public sealed class FakeTdlib : ITdTransport
         var flight = flights[id] = new CancellationTokenSource();
         _ = Task.Run(() => Fly(id, file, chat, path, fate, flight.Token));
         return Td.Make("message", ("id", id), ("chat_id", chat.ChatId), ("sending_state", Td.Make("messageSendingStatePending")), ("content", Document(Path.GetFileName(path), file, new FileInfo(path).Length))).Text();
+    }
+
+    private string Forward(JsonElement message)
+    {
+        if (Find(message.Long("chat_id")) is not { } to || Find(message.Long("from_chat_id")) is not { } from) return Error(400, "Chat not found");
+        if (cloud.CopyRefusal is { } refusal) return Error(refusal.Code, refusal.Text);
+        var ids = message.List("message_ids").Select(id => id.GetInt64()).ToList();
+        if (ids.Count > 100 || ids.Zip(ids.Skip(1)).Any(pair => pair.First >= pair.Second)) return Error(400, "Message identifiers must be in a strictly increasing order");
+        var answers = new JsonArray();
+        foreach (var id in ids)
+        {
+            if (from.Messages.FirstOrDefault(item => item.Id == id) is not { } original)
+            {
+                answers.Add(null);
+                continue;
+            }
+            var (temporary, file) = (Interlocked.Increment(ref lastTemporary), Interlocked.Increment(ref lastFile));
+            answers.Add(Td.Make("message", ("id", temporary), ("chat_id", to.ChatId), ("sending_state", Td.Make("messageSendingStatePending")), ("content", Document(original.Name, file, original.Size))));
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(5);
+                if (dead) return;
+                FakeMessage copy;
+                try
+                {
+                    copy = cloud.Copy(from, original, to);
+                }
+                catch (IOException)
+                {
+                    // Пока копировали, исходное сообщение удалили.
+                    Update(Td.Make("updateMessageSendFailed", ("old_message_id", temporary), ("error", Td.Make("error", ("code", 400), ("message", "MESSAGE_ID_INVALID"))),
+                        ("message", Td.Make("message", ("id", temporary), ("chat_id", to.ChatId), ("sending_state", Td.Make("messageSendingStateFailed"))))));
+                    return;
+                }
+                Tell(this, Td.Make("updateNewMessage", ("message", Message(to, copy))));
+                Update(Td.Make("updateMessageSendSucceeded", ("old_message_id", temporary), ("message", Message(to, copy))));
+            });
+        }
+        return Td.Make("messages", ("total_count", ids.Count), ("messages", answers)).Text();
+    }
+
+    /// <summary>Хозяин зашёл в обычный Telegram и удалил сообщения оттуда, мимо программы.</summary>
+    public void DeleteByHand(FakeChat chat, IReadOnlyCollection<long> ids)
+    {
+        foreach (var id in ids) cloud.Delete(chat, id);
+        Tell(null, Td.Make("updateDeleteMessages", ("chat_id", chat.ChatId), ("message_ids", new JsonArray([.. ids.Select(id => (JsonNode)id)])), ("is_permanent", true), ("from_cache", false)));
+    }
+
+    /// <summary>Удалил группу целиком. Библиотека ещё помнит, что такая была, но пользователь в ней больше не состоит.</summary>
+    public void DeleteByHand(FakeChat chat)
+    {
+        lock (cloud.Gate)
+        {
+            chat.Status = "chatMemberStatusBanned";
+            cloud.Save();
+        }
+        Tell(null, Td.Make("updateSupergroup", ("supergroup", Supergroup(chat))));
     }
 
     private async Task Fly(long id, int file, FakeChat chat, string path, Fate fate, CancellationToken stop)
@@ -549,7 +636,8 @@ public sealed class FakeTdlib : ITdTransport
         lock (cloud.Gate) return [.. cloud.Chats];
     }
 
-    private FakeChat? Find(long chatId) => met.ContainsKey(chatId) ? Known().FirstOrDefault(chat => chat.ChatId == chatId) : null;
+    /// <summary>В удалённой группе ничего ни прочитать, ни отправить.</summary>
+    private FakeChat? Find(long chatId) => met.ContainsKey(chatId) ? Known().FirstOrDefault(chat => chat.ChatId == chatId && chat.Status != "chatMemberStatusBanned") : null;
 
     private void Announce(FakeChat chat)
     {

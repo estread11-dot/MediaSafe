@@ -30,6 +30,11 @@ public abstract record SendResult
     public sealed record Dropped : SendResult;
 }
 
+/// <summary>Что скопировалось из одной группы в другую.</summary>
+/// <param name="Files">Новые сообщения.</param>
+/// <param name="Error">Почему скопировалось не всё. Null, если остальных сообщений просто уже нет.</param>
+public sealed record CopyResult(IReadOnlyList<StoredFile> Files, TdError? Error);
+
 /// <summary>Хранилище шифротекста. Что внутри файлов, оно не знает.</summary>
 public interface IDepot
 {
@@ -63,6 +68,13 @@ public interface IDepot
 
     Task Delete(long chatId, IReadOnlyCollection<long> messages);
 
+    /// <summary>Копирует сообщения с файлами в другую группу. Это делает сам Telegram, заново ничего не загружается.</summary>
+    /// <param name="from">Откуда.</param>
+    /// <param name="messages">Не больше ста.</param>
+    /// <param name="to">Куда.</param>
+    /// <param name="stop">Не ждать подтверждений.</param>
+    Task<CopyResult> Copy(long from, IReadOnlyCollection<long> messages, long to, CancellationToken stop);
+
     /// <summary>В группе появился файл архива: его прислало другое устройство.</summary>
     event Action<long, StoredFile>? Arrived;
 
@@ -78,6 +90,9 @@ public sealed class Depot : IDepot
 {
     /// <summary>Часы компьютера могут врать на несколько минут.</summary>
     private static readonly TimeSpan ClockSlack = TimeSpan.FromMinutes(10);
+
+    /// <summary>Копия внутри Telegram появляется за секунду. Дольше ждать стоит, только если пропала связь.</summary>
+    private static readonly TimeSpan CopyTime = TimeSpan.FromMinutes(1);
 
     private sealed record Outcome(JsonElement? Message, TdError? Error, double RetryAfter);
 
@@ -323,6 +338,53 @@ public sealed class Depot : IDepot
         await Meet(chatId).ConfigureAwait(false);
         foreach (var portion in messages.Chunk(100))
             await td.Call("deleteMessages", ("chat_id", chatId), ("message_ids", new JsonArray([.. portion.Select(id => (JsonNode)id)])), ("revoke", true)).ConfigureAwait(false);
+    }
+
+    public async Task<CopyResult> Copy(long from, IReadOnlyCollection<long> messages, long to, CancellationToken stop)
+    {
+        await Meet(from).ConfigureAwait(false);
+        await Meet(to).ConfigureAwait(false);
+        // Копировать библиотека умеет только сообщения, которые уже видела, и только по порядку.
+        var known = await td.Call("getMessages", ("chat_id", from), ("message_ids", new JsonArray([.. messages.Order().Select(id => (JsonNode)id)]))).ConfigureAwait(false);
+        var ready = known.List("messages").Where(message => FileOf(message) is not null).Select(message => message.Long("id")).Order().ToList();
+        if (ready.Count == 0) return new CopyResult([], null);
+        var answer = await td.Call("forwardMessages",
+            ("chat_id", to), ("from_chat_id", from), ("message_ids", new JsonArray([.. ready.Select(id => (JsonNode)id)])),
+            ("options", Td.Make("messageSendOptions", ("disable_notification", true))), ("send_copy", true), ("remove_caption", true)).ConfigureAwait(false);
+        var copied = new List<StoredFile>();
+        TdError? error = null;
+        foreach (var message in answer.List("messages").Where(message => message.ValueKind == JsonValueKind.Object))
+        {
+            if (message.IsOnServer())
+            {
+                if (Stored(message) is { } here) copied.Add(here);
+                continue;
+            }
+            if (await Settled(to, message.Long("id"), stop).ConfigureAwait(false) is not { } outcome)
+            {
+                // Чем кончилось, неизвестно. Покажет сама группа, когда её просмотрят снова.
+                error ??= new TdError(0, "Нет ответа");
+                break;
+            }
+            if (outcome.Error is { } refusal) error ??= refusal;
+            else if (outcome.Message is { } sent && Stored(sent) is { } file) copied.Add(file);
+        }
+        return new CopyResult(copied, error);
+    }
+
+    /// <summary>Ждёт, пока Telegram подтвердит сообщение. Null, если не дождались.</summary>
+    private async Task<Outcome?> Settled(long chatId, long messageId, CancellationToken stop)
+    {
+        await using var _ = stop.Register(Announce);
+        var since = DateTime.UtcNow;
+        while (true)
+        {
+            var signal = news.Task;
+            if (outcomes.TryRemove((chatId, messageId), out var outcome)) return outcome;
+            var left = CopyTime - (DateTime.UtcNow - since);
+            if (account.State.Value is not SignIn.Ready || stop.IsCancellationRequested || left <= TimeSpan.Zero) return null;
+            await Task.WhenAny(signal, Task.Delay(left, CancellationToken.None)).ConfigureAwait(false);
+        }
     }
 
     private async Task<(int Id, long Size)> FileIn(long chatId, long messageId)

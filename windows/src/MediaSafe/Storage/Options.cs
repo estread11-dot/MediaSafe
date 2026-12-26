@@ -81,6 +81,9 @@ public sealed record Options
     /// <summary>Пользователь подтвердил, что сохранил ключ восстановления в надёжном месте.</summary>
     public bool KeySaved { get; set; }
 
+    /// <summary>Пользователь отказался от страховки, и предлагать её больше не надо.</summary>
+    public bool NoInsurance { get; set; }
+
     /// <summary>Окно не попадает на снимки экрана и к тем, кому показывают экран.</summary>
     public bool HideOnShots { get; set; }
 

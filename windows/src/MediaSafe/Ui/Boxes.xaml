@@ -103,6 +103,48 @@
         </StackPanel>
     </DataTemplate>
 
+    <!-- Страховка от случайного удаления -->
+    <DataTemplate DataType="{x:Type ui:InsuranceModel}">
+        <StackPanel Width="440" Margin="24,18,14,18">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE711;" Command="{Binding CloseCommand}" Margin="0,-6,0,-6" AutomationProperties.Name="Закрыть" />
+                <TextBlock Style="{StaticResource BoxTitle}" Text="Страховка от удаления" />
+            </DockPanel>
+            <TextBlock Style="{StaticResource Body}" Margin="0,12,10,0" Text="В самом Telegram файлы архива легко удалить случайно, и запретить это нельзя. Но программа может завести вторую закрытую группу, запасную, и копировать в неё каждый файл." />
+            <TextBlock Style="{StaticResource Body}" Margin="0,8,10,0" Text="Удалили что-то в Telegram, и программа вернёт это из запасной группы. А то, что вы удалите здесь, исчезнет отовсюду." />
+            <TextBlock Style="{StaticResource Small}" Margin="0,8,10,0" Text="Копии делает сам Telegram, интернет на них не тратится. Запасная группа лежит в архиве чатов, её не трогайте: если удалить обе группы, вернуть ничего не получится." />
+            <ItemsControl ItemsSource="{Binding Rows}" Focusable="False" Margin="0,14,10,0">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <DockPanel Margin="0,6">
+                            <ui:Face DockPanel.Dock="Left" Width="42" Height="42" Margin="0,0,12,0" Picture="{Binding Emblem.Picture}" Fill="{Binding Emblem.Fill}" Sign="{Binding Emblem.Sign}" />
+                            <Button DockPanel.Dock="Right" x:Name="On" Style="{StaticResource MainButton}" Height="34" Padding="14,0" Content="Застраховать" Command="{Binding DataContext.InsureCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding}" IsEnabled="{Binding DataContext.IsFree, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+                            <Button DockPanel.Dock="Right" x:Name="Off" Style="{StaticResource FlatButton}" Height="34" Padding="10,0" Content="Отключить" Command="{Binding DataContext.UninsureCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding}" Visibility="Collapsed" />
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                                <TextBlock Style="{StaticResource Name}" Text="{Binding Emblem.Name}" />
+                                <TextBlock x:Name="State" Style="{StaticResource Small}" Text="{Binding State}" />
+                            </StackPanel>
+                        </DockPanel>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsInsured}" Value="True">
+                                <Setter TargetName="On" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="Off" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="State" Property="Foreground" Value="{DynamicResource Green}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsTrouble}" Value="True">
+                                <Setter TargetName="On" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Off" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="State" Property="Foreground" Value="{DynamicResource RedText}" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Style="{StaticResource BoxError}" Margin="0,10,10,0" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <ProgressBar IsIndeterminate="True" Margin="0,12,10,0" Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" />
+        </StackPanel>
+    </DataTemplate>
+
     <!-- Календарь -->
     <DataTemplate x:Key="CalendarCell" DataType="{x:Type ui:CalendarDay}">
         <Button Width="46" Height="46" Margin="3" IsEnabled="{Binding HasContent}" ToolTip="{Binding Hint}" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="{Binding Hint}"

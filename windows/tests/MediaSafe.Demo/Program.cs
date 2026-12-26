@@ -51,6 +51,9 @@ public static class Program
                 foreach (var line in lines)
                     // Логотип группы меняют не в программе, а в самом Telegram.
                     if (line.StartsWith("face ")) library?.SetPhoto(cloud.Chats[0], File.ReadAllBytes(line[5..]));
+                    // Хозяин зашёл в обычный Telegram и стёр несколько последних сообщений или всю группу.
+                    else if (line.StartsWith("vanish ")) library?.DeleteByHand(cloud.Chats[0], [.. cloud.Chats[0].Messages.TakeLast(int.Parse(line[7..])).Select(message => message.Id)]);
+                    else if (line == "drown") library?.DeleteByHand(cloud.Chats[0]);
                     else shown?.Dispatcher.BeginInvoke(() => Act(shown, (Ui.AppModel)shown.DataContext, line));
             }
             var online = !File.Exists(Path.Combine(home, "offline"));

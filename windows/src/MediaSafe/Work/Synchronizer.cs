@@ -34,6 +34,9 @@ public sealed class Synchronizer
     /// </summary>
     private readonly ConcurrentDictionary<string, bool> buried = new();
 
+    /// <summary>Лишние копии файлов: группа и сообщение, а значение — имя файла.</summary>
+    private readonly ConcurrentDictionary<(long Chat, long Message), string> doubles = new();
+
     /// <summary>Удаления в выбранных группах, о которых стало известно при запертом архиве.</summary>
     private readonly ConcurrentDictionary<long, ImmutableHashSet<long>> missed = new();
 
@@ -85,12 +88,21 @@ public sealed class Synchronizer
             Returned?.Invoke(chatId, file.MessageId);
             return;
         }
-        if (catalog.Find(chatId) is null) return;
-        catalog.Change(chatId, archive => archive with { Files = archive.Files.SetItem(name, file.MessageId) }, session);
+        if (catalog.Find(chatId) is not { } archive) return;
+        // Два устройства могли вернуть из запасной группы одно и то же. Каждое считает настоящей копию, которая пришла
+        // раньше, а о второй помнит, чтобы при удалении материала не осталось и её.
+        if (archive.Files.TryGetValue(name, out var twin) && twin != file.MessageId) doubles[(chatId, Math.Max(twin, file.MessageId))] = name;
+        catalog.Change(chatId, known => known with { Files = known.Files.SetItem(name, Math.Min(known.Files.GetValueOrDefault(name, file.MessageId), file.MessageId)) }, session);
         if (!file.Name.IsCard) return;
         unread.AddOrUpdate(chatId, _ => [name], (_, names) => names.Add(name));
         Noted?.Invoke();
     }
+
+    /// <summary>Лишние копии этих файлов.</summary>
+    public IEnumerable<long> DoublesOf(long chatId, IReadOnlySet<string> names) => [.. doubles.Where(copy => copy.Key.Chat == chatId && names.Contains(copy.Value)).Select(copy => copy.Key.Message)];
+
+    /// <summary>Файл удалённого материала: возвращать его нельзя.</summary>
+    public bool IsBuried(string name) => buried.ContainsKey(name);
 
     /// <summary>Этот материал со всеми его файлами удалил сам пользователь.</summary>
     public void Bury(string item, IEnumerable<string> names)
@@ -154,6 +166,8 @@ public sealed class Synchronizer
             if (catalog.Find(chatId) is not { } archive) return true;
             var seen = new HashSet<string>();
             var arrived = new Dictionary<string, DateTimeOffset>();
+            var places = new Dictionary<string, (long Message, long Size)>();
+            var extra = new List<long>();
             var newest = 0L;
             var from = 0L;
             while (true)
@@ -167,6 +181,10 @@ public sealed class Synchronizer
                 {
                     seen.Add(file.Name.ToString());
                     if (file.Name is { IsCard: false, Part: 0 }) arrived[file.Name.Id] = file.Date;
+                    // Два устройства могли вернуть из запасной группы одно и то же. Лишнюю копию при удалении материала
+                    // никто бы не вспомнил, поэтому остаётся одна: та, что пришла раньше.
+                    if (places.TryGetValue(file.Name.ToString(), out var twin) && twin.Size == file.Size) extra.Add(Math.Max(twin.Message, file.MessageId));
+                    places[file.Name.ToString()] = (Math.Min(places.GetValueOrDefault(file.Name.ToString(), (long.MaxValue, 0)).Message, file.MessageId), file.Size);
                     if (!archive.Files.ContainsKey(file.Name.ToString())) Note(chatId, file, session);
                 }
                 var oldest = page.Files.Select(file => file.MessageId).DefaultIfEmpty(page.Next).Min();
@@ -178,9 +196,17 @@ public sealed class Synchronizer
             if (whole || !archive.IsComplete)
             {
                 Lose(chatId, known => [.. known.Files.Keys.Where(name => !seen.Contains(name) && archive.Files.ContainsKey(name))], session);
+                // Прежнее сообщение могли удалить, а файл вернулся уже в новом.
+                catalog.Change(chatId, known => places.Where(place => known.Files.TryGetValue(place.Key, out var message) && message != place.Value.Message).ToList() is { Count: > 0 } moved
+                    ? known with { Files = known.Files.SetItems(moved.Select(place => KeyValuePair.Create(place.Key, place.Value.Message))) } : known, session);
             }
             catalog.Change(chatId, known => known.Dated(arrived) with { Newest = Math.Max(known.Newest, newest), IsComplete = true }, session);
             if (!catalog.IsOpen || catalog.Session != session) return false;
+            if (extra.Count > 0)
+            {
+                await depot.Delete(chatId, extra).ConfigureAwait(false);
+                foreach (var message in extra) doubles.TryRemove((chatId, message), out var _);
+            }
             Remind(chatId);
         }
         finally
@@ -196,7 +222,7 @@ public sealed class Synchronizer
     private void Remind(long chatId)
     {
         if (catalog.Find(chatId) is not { } archive) return;
-        var read = archive.Items.Values.Select(item => item.File).Concat(archive.Categories.Values.Select(item => item.File)).Concat(archive.Old.Keys).ToHashSet();
+        var read = archive.Items.Values.Select(item => item.File).Concat(archive.Categories.Values.Select(item => item.File)).Concat(archive.Old.Keys).Append(archive.Reserve?.File ?? "").ToHashSet();
         var left = archive.Files.Keys.Where(name => name.EndsWith(".msc", StringComparison.Ordinal) && !read.Contains(name) && !foreign.ContainsKey(name)).ToImmutableHashSet();
         unread[chatId] = left;
     }

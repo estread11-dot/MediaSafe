@@ -100,12 +100,14 @@ public sealed class Outbox
     /// <summary>Отказаться от несобранной отправки.</summary>
     public void Abandon(string id) => Erase(Path.Combine(folder, id + Unfinished));
 
-    /// <summary>Ложь, если этой отправки в очереди уже нет: материал удалили.</summary>
-    public bool Update(Shipment shipment)
+    /// <summary>Ложь, если этой отправки в очереди уже нет: материал удалили, или весь архив переехал в другую группу.</summary>
+    public bool Update(Shipment shipment) => Update(shipment, shipment.ChatId);
+
+    private bool Update(Shipment shipment, long from)
     {
         lock (gate)
         {
-            var index = items.IndexOf(items.FirstOrDefault(item => item.Id == shipment.Id)!);
+            var index = items.IndexOf(items.FirstOrDefault(item => item.Id == shipment.Id && item.ChatId == from)!);
             if (index < 0) return false;
             Write(Path.Combine(folder, shipment.Id), shipment);
             items = items.SetItem(index, shipment);
@@ -127,6 +129,13 @@ public sealed class Outbox
         Removed?.Invoke(id);
         Erase(Path.Combine(folder, id));
         return removed;
+    }
+
+    /// <summary>Архив переехал в другую группу: всё, что ещё не ушло, пойдёт в неё с самого начала.</summary>
+    public void Move(long from, long to)
+    {
+        foreach (var shipment in Items.Where(shipment => shipment.ChatId == from))
+            Update(shipment with { ChatId = to, Files = [.. shipment.Files.Select(file => file with { Tried = false, MessageId = 0 })] }, from);
     }
 
     public string PathOf(Shipment shipment, ShipmentFile file) => Path.Combine(folder, shipment.Id, file.Name);

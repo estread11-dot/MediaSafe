@@ -420,7 +420,7 @@ public sealed class GroupTroubleTests : LabTests
         Assert.Equal((0, 0), (created.AutoDelete, device.Engine.TryPlace(created.ChatId, out var info) ? info!.AutoDelete : -1));
 
         // Его включили позже, с другого устройства.
-        var status = new StatusModel(device.Engine);
+        var status = new StatusModel(device.Engine, _ => { });
         var other = await NewDevice("телефон");
         await other.Engine.Chats.Find(created.ChatId);
         other.Td.Send(0, Td.Make("setChatMessageAutoDeleteTime", ("chat_id", created.ChatId), ("message_auto_delete_time", 86_400)).ToJsonString());

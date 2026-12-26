@@ -66,14 +66,19 @@ public sealed class Chats
         td.On("updateChatPhoto", update => LookChanged?.Invoke(update.Long("chat_id")));
         td.On("updateSupergroup", update =>
         {
-            if (update.Obj("supergroup") is { } group) supergroups[group.Long("id")] = group;
+            if (update.Obj("supergroup") is not { } group) return;
+            var id = group.Long("id");
+            var isOther = !supergroups.TryGetValue(id, out var known) || known.Obj("status")?.Type() != group.Obj("status")?.Type();
+            supergroups[id] = group;
+            // Группу удалили, или у пользователя в ней другие права.
+            if (isOther) LookChanged?.Invoke(SupergroupBase - id);
         });
     }
 
     /// <summary>В группе включили или выключили автоудаление сообщений.</summary>
     public event Action<long, int>? AutoDeleteChanged;
 
-    /// <summary>Группу переименовали или сменили ей логотип.</summary>
+    /// <summary>Группу переименовали, сменили ей логотип или удалили.</summary>
     public event Action<long>? LookChanged;
 
     private JsonElement Learn(JsonElement chat)
@@ -114,6 +119,36 @@ public sealed class Chats
         // В настройках Telegram автоудаление можно включить сразу для всех новых групп. Архиву оно ни к чему.
         await td.Call("setChatMessageAutoDeleteTime", ("chat_id", chat.Id), ("message_auto_delete_time", 0)).ConfigureAwait(false);
         return chat with { AutoDelete = 0 };
+    }
+
+    /// <summary>Создаёт запасную группу и убирает её с глаз: в архив чатов и без уведомлений.</summary>
+    public async Task<ChatInfo> CreateReserve(string title)
+    {
+        var chat = await Create(title, channel: false).ConfigureAwait(false);
+        await Quietly("setChatNotificationSettings", ("chat_id", chat.Id), ("notification_settings", Td.Make("chatNotificationSettings", ("mute_for", int.MaxValue)))).ConfigureAwait(false);
+        await Quietly("addChatToList", ("chat_id", chat.Id), ("chat_list", Td.Make("chatListArchive"))).ConfigureAwait(false);
+        return chat;
+    }
+
+    /// <summary>Запасная группа становится основной: получает её название и возвращается в общий список.</summary>
+    public async Task Promote(long chatId, string title)
+    {
+        await Quietly("setChatTitle", ("chat_id", chatId), ("title", title)).ConfigureAwait(false);
+        await Quietly("addChatToList", ("chat_id", chatId), ("chat_list", Td.Make("chatListMain"))).ConfigureAwait(false);
+        await Quietly("setChatNotificationSettings", ("chat_id", chatId), ("notification_settings", Td.Make("chatNotificationSettings", ("use_default_mute_for", true)))).ConfigureAwait(false);
+    }
+
+    /// <summary>Мелочь для порядка: если не выйдет, архиву это не помешает.</summary>
+    private async Task Quietly(string function, params (string, System.Text.Json.Nodes.JsonNode?)[] fields)
+    {
+        try
+        {
+            await td.Call(function, fields).ConfigureAwait(false);
+        }
+        catch (TdError e)
+        {
+            Storage.ErrorLog.Write("Вид группы", e);
+        }
     }
 
     private async Task<JsonElement?> Chat(long chatId)
@@ -157,7 +192,8 @@ public sealed class Chats
     {
         if (chat.Obj("type") is not { } type || type.Type() != "chatTypeSupergroup") return null;
         if (!supergroups.TryGetValue(type.Long("supergroup_id"), out var info) || info.Obj("status") is not { } status) return null;
-        if (info.Bool("is_direct_messages_group")) return null;
+        // Удалённую группу библиотека ещё помнит, но пользователь в ней уже не состоит.
+        if (info.Bool("is_direct_messages_group") || status.Type() is "chatMemberStatusLeft" or "chatMemberStatusBanned") return null;
         var channel = info.Bool("is_channel");
         var rights = status.Obj("rights");
         var forAll = chat.Obj("permissions") ?? default;

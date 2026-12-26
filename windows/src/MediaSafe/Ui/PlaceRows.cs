@@ -20,6 +20,11 @@ public sealed partial class ArchiveRow(long chatId) : PlaceRow(chatId)
     [ObservableProperty] private bool isTrouble;
     [ObservableProperty] private bool isExpanded;
 
+    /// <summary>У группы есть запасная.</summary>
+    [ObservableProperty] private bool isInsured;
+
+    [ObservableProperty] private string insurance = "";
+
     /// <summary>Сколько файлов ещё не отправлено.</summary>
     [ObservableProperty] private string badge = "";
 }

@@ -131,6 +131,7 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
         {
             ItemCard => known?.Items.GetValueOrDefault(card.Id)?.Card.Rev ?? 0,
             CategoryCard => known?.Categories.GetValueOrDefault(card.Id)?.Card.Rev ?? 0,
+            ReserveCard => known?.Reserve?.Card.Rev ?? 0,
             _ => 0,
         };
         // День добавления от правки меняться не должен, даже если прежняя карточка его не хранила.

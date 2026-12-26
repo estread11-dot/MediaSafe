@@ -31,7 +31,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     private readonly HashSet<long> collapsed = [];
     private readonly CancellationTokenSource closing = new();
 
-    private (int Catalog, int Places, string Search, Options Options, PlaceRow? Place, int Columns, DateTime Today) seen;
+    private (int Catalog, int Places, string Search, Options Options, PlaceRow? Place, int Columns, DateTime Today, int Reserve) seen;
     private (int Catalog, int Outbox, int Troubles, IReadOnlyList<ItemModel> Shown) states;
     private (int Outbox, int Places) badges = (-1, 0);
 
@@ -66,7 +66,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         (this.engine, this.themes, this.ask, this.tell) = (engine, themes, ask, tell);
         loader = new ThumbLoader(engine);
-        Status = new StatusModel(engine);
+        Status = new StatusModel(engine, Rescue);
         Videos = new FeedVideos(engine);
         Refresh();
     }
@@ -96,6 +96,9 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     public SortBy Sort => engine.Options.Current.Sort;
     public bool SortBackwards => engine.Options.Current.SortBackwards;
     public bool NeedsKeySaved => !engine.Options.Current.KeySaved;
+
+    /// <summary>Есть группа без запасной: случайно удалённое в ней не вернуть.</summary>
+    [ObservableProperty] private bool needsInsurance;
     public string Account => engine.Account.State.Value is SignIn.Ready { Name.Length: > 0 } ready ? ready.Name : "Telegram";
     public string AccountInitial => Glyphs.Initial(Account);
     public string Version => $"Версия {AppInfo.Version}";
@@ -141,7 +144,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         Status.Refresh(engine.Account.ServerNow);
         Paper = engine.Papers.Current(IsDark);
-        var now = (Catalog: engine.Catalog.Version, Places: engine.PlacesVersion, Search, Options: engine.Options.Current, Place, columns, DateTime.Today);
+        var now = (Catalog: engine.Catalog.Version, Places: engine.PlacesVersion, Search, Options: engine.Options.Current, Place, columns, DateTime.Today, engine.Reserve.Version);
         // Во время загрузки каталог меняется по много раз в секунду, и в большом архиве окно только и делало бы,
         // что перекладывало плитки.
         if (now != seen && (!calm || laid.Cost < Quick || Stopwatch.GetElapsedTime(laid.At) > laid.Cost * 8))
@@ -176,6 +179,8 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             row.Emblem = EmblemOf(archive);
             row.IsTrouble = lost || info is { CanSend: false } or { IsOpen: true } or { AutoDelete: > 0 };
             row.About = lost ? "группа недоступна" : info is { AutoDelete: > 0 } ? "включено автоудаление!" : info is { IsOpen: true } ? "группа стала открытой!" : info is { CanSend: false } ? "отправлять нельзя" : archive.Items.IsEmpty ? archive.IsComplete ? "пусто" : "читаю каталог…" : Words.Items(archive.Items.Count);
+            row.IsInsured = archive.ReserveId != 0;
+            row.Insurance = InsuranceModel.Describe(row.IsInsured, engine.Reserve.ViewOf(archive.ChatId));
             row.IsExpanded = !collapsed.Contains(archive.ChatId);
             if (!row.IsExpanded) continue;
             foreach (var category in archive.LiveCategories) wanted.Add(Fill(category.Id, category.Name));
@@ -191,6 +196,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             }
         }
         Places.Become(wanted);
+        NeedsInsurance = !engine.Options.Current.NoInsurance && engine.Catalog.All.Any(archive => archive.IsComplete && (archive.ReserveId == 0 || engine.Reserve.ViewOf(archive.ChatId).IsLost) && !(engine.TryPlace(archive.ChatId, out var info) && info is null));
         if (Place is null || !Places.Contains(Place)) Place = Places.FirstOrDefault(row => Place is not null && row.ChatId == Place.ChatId) ?? Places.FirstOrDefault();
     }
 
@@ -730,6 +736,34 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         IsDrawerOpen = false;
         ask(new RecoveryModel(engine));
+    }
+
+    /// <summary>Страховка от случайного удаления.</summary>
+    [RelayCommand]
+    private void OpenInsurance()
+    {
+        IsDrawerOpen = false;
+        ask(new InsuranceModel(engine, chatId => EmblemOf(engine.Catalog.Find(chatId)!), ask));
+    }
+
+    [RelayCommand]
+    private void SkipInsurance() => ask(new QuestionModel("Обойтись без страховки?",
+        "Если случайно удалить файлы в самом Telegram, вернуть их будет нельзя. Включить страховку можно и потом: три полоски слева вверху, «Страховка от удаления».", "Обойтись", () =>
+        {
+            engine.Options.Update(options => options with { NoInsurance = true });
+            return Task.CompletedTask;
+        }));
+
+    /// <summary>Группу удалили целиком, а запасная цела.</summary>
+    private void Rescue(long chatId)
+    {
+        if (engine.Catalog.Find(chatId) is not { } archive) return;
+        ask(new QuestionModel($"Восстановить «{archive.Title}»?",
+            "Основной станет запасная группа: в ней есть все ваши материалы. А для неё программа заведёт новую запасную. Ничего скачивать и загружать заново не придётся.", "Восстановить", async () =>
+            {
+                await engine.Rescue(chatId);
+                Refresh();
+            }));
     }
 
     [RelayCommand]

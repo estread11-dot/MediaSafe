@@ -7,11 +7,15 @@ using MediaSafe.Work;
 
 namespace MediaSafe.Ui;
 
-public enum StatusAction { None, CancelImport, Retry }
+public enum StatusAction { None, CancelImport, Retry, Rescue }
 
 /// <summary>Полоска над плитками: что программа делает сейчас.</summary>
-public sealed partial class StatusModel(Engine engine) : ObservableObject
+/// <param name="engine">Программа без окна.</param>
+/// <param name="rescue">Предложить восстановить группу из запасной.</param>
+public sealed partial class StatusModel(Engine engine, Action<long> rescue) : ObservableObject
 {
+    private long broken;
+
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsShown))] private string title = "";
     [ObservableProperty] private string text = "";
     [ObservableProperty] private double percent;
@@ -31,7 +35,11 @@ public sealed partial class StatusModel(Engine engine) : ObservableObject
         var refused = shipments.Count(shipment => engine.Uploader.TroubleOf(shipment.Id) is not null);
         var sync = engine.Synchronizer.View;
         var fading = engine.Catalog.All.FirstOrDefault(archive => engine.TryPlace(archive.ChatId, out var info) && info is { AutoDelete: > 0 });
-        if (fading is not null && engine.TryPlace(fading.ChatId, out var place) && place is not null)
+        var gone = engine.Catalog.All.FirstOrDefault(archive => archive.ReserveId != 0 && engine.TryPlace(archive.ChatId, out var info) && info is null);
+        broken = gone?.ChatId ?? 0;
+        if (gone is not null)
+            Show("Группу удалили!", $"«{gone.Title}» в Telegram больше нет, но все материалы целы в запасной группе.", 0, StatusAction.Rescue, trouble: true);
+        else if (fading is not null && engine.TryPlace(fading.ChatId, out var place) && place is not null)
             Show("Архив сотрётся сам!", $"Выключите в Telegram автоудаление в группе «{fading.Title}»: сообщения исчезнут {Words.After(place.AutoDelete)}.", 0, trouble: true);
         else if (engine.Importer.View is { IsWaiting: true } pending)
             Show($"Жду места на диске, осталось {Words.Files(pending.Total - pending.Number + 1)}", "Оно освободится, когда уйдёт то, что уже зашифровано.", pending.Fraction * 100, StatusAction.CancelImport);
@@ -71,5 +79,6 @@ public sealed partial class StatusModel(Engine engine) : ObservableObject
     {
         if (Action == StatusAction.CancelImport) engine.Importer.Cancel().Watch("Отмена");
         else if (Action == StatusAction.Retry) engine.Uploader.Retry();
+        else if (Action == StatusAction.Rescue && broken != 0) rescue(broken);
     }
 }
