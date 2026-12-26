@@ -1,0 +1,122 @@
+package com.mediasafe.app.work
+
+import com.mediasafe.app.crypto.KeyPurpose
+import com.mediasafe.app.crypto.SealedReader
+import com.mediasafe.app.crypto.Sealed
+import com.mediasafe.app.crypto.SegmentSource
+import com.mediasafe.app.storage.ArchiveLock
+import com.mediasafe.app.telegram.Depot
+import com.mediasafe.app.telegram.TdError
+import com.mediasafe.app.vault.Catalog
+import com.mediasafe.app.vault.DocName
+import com.mediasafe.app.vault.ItemCard
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+
+/**
+ * Открывает оригиналы для просмотрщика и плеера. Нужные куски берутся из очереди отправки, потом из кеша,
+ * потом из Telegram, а расшифровываются только в памяти.
+ */
+class Originals(private val lock: ArchiveLock, private val catalog: Catalog, private val outbox: Outbox, private val cache: Cache, private val depot: Depot, private val scope: CoroutineScope) {
+
+    /** Читатель с любого места. Закрыть его обязан тот, кто открыл. */
+    fun open(chatId: Long, item: ItemCard): SealedReader {
+        val key = lock.lease() ?: throw IOException("Архив заперт")
+        val content = key.of(KeyPurpose.CONTENT)
+        key.erase()
+        try {
+            val sources = (0 until item.parts).map { part ->
+                val name = DocName.data(item.id, part)
+                val plain = if (part < item.parts - 1) item.part else item.size - item.part * (item.parts - 1)
+                Part(chatId, name, Sealed.sealedLength(plain), outbox.find(name))
+            }
+            return SealedReader(sources, content) { part -> DocName.data(item.id, part).bound(item.parts) }
+        } finally {
+            content.fill(0)
+        }
+    }
+
+    private inner class Part(private val chatId: Long, private val name: DocName, override val length: Long, private val waiting: File?) : SegmentSource {
+        private val work = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.IO)
+
+        /** Скачивает кто-то один: либо то, что нужно сейчас, либо запас на будущее. */
+        private val line = Mutex()
+
+        @Volatile
+        private var wanted = 0
+        private var message = 0L
+
+        override fun read(segment: Int): ByteArray {
+            wanted = segment
+            local(segment)?.let { ready -> return ready.also { prepare(segment + 1) } }
+            val data = try {
+                runBlocking { work.async { fetch(segment) }.await() }
+            } catch (e: CancellationException) {
+                throw IOException("closed", e)
+            }
+            prepare(segment + 1)
+            return data
+        }
+
+        private fun local(segment: Int): ByteArray? {
+            if (waiting != null && waiting.exists()) try {
+                RandomAccessFile(waiting, "r").use { file ->
+                    file.seek(segment.toLong() * Sealed.SEGMENT)
+                    return ByteArray(sizeOf(segment)).also(file::readFully)
+                }
+            } catch (_: IOException) {
+                // Файл только что отправили, и он уже переехал в кеш.
+            }
+            return cache.read(name, segment)
+        }
+
+        private fun sizeOf(segment: Int) = minOf(Sealed.SEGMENT.toLong(), length - segment.toLong() * Sealed.SEGMENT).toInt()
+
+        private suspend fun fetch(segment: Int): ByteArray = line.withLock {
+            cache.read(name, segment)?.let { return it }
+            if (message == 0L) message = (catalog.find(chatId)?.files?.get(name.toString()) ?: throw TdError(404, "Not Found")).also { depot.hold(chatId, it) }
+            depot.read(chatId, message, segment.toLong() * Sealed.SEGMENT, sizeOf(segment)).also { cache.write(name, it, segment) }
+        }
+
+        /** Тихо скачивает несколько следующих кусков, если сейчас никто ничего не ждёт. */
+        private fun prepare(first: Int) {
+            if (waiting != null || line.isLocked) return
+            work.launch {
+                try {
+                    var next = first
+                    while (next in wanted..wanted + AHEAD && next.toLong() * Sealed.SEGMENT < length) {
+                        if (cache.read(name, next) == null) fetch(next)
+                        next++
+                    }
+                } catch (_: TdError) {
+                    // Понадобится кусок — плеер попросит его сам.
+                }
+            }
+        }
+
+        override fun discard(segment: Int) = cache.discard(name, segment)
+
+        override fun close() {
+            work.cancel()
+            val used = message
+            if (used != 0L) scope.launch { depot.release(chatId, used) }
+        }
+    }
+
+    private companion object {
+        /** Столько кусков готовится заранее, чтобы видео не спотыкалось. */
+        const val AHEAD = 3
+    }
+}

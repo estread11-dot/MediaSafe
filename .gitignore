@@ -1,0 +1,21 @@
+bin/
+obj/
+.vs/
+*.user
+__pycache__/
+
+# Готовые программы лежат на странице Releases
+/Готово/
+/windows/build/
+*.apk
+
+# Библиотека Telegram: где взять, написано в windows/native/README.md и в главном README
+/windows/native/win-x64/
+/android/app/src/main/jniLibs/
+
+# Ключ подписи и его пароль: не публиковать
+/android/keystore/
+/android/keystore.properties
+*.jks
+*.keystore
+local.properties

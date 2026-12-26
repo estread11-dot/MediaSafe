@@ -1,0 +1,15 @@
+<Application x:Class="MediaSafe.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ShutdownMode="OnExplicitShutdown">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- Первой стоит палитра: её подменяет App, когда меняется тема. -->
+                <ResourceDictionary Source="/MediaSafe;component/Ui/Light.xaml" />
+                <ResourceDictionary Source="/MediaSafe;component/Ui/Logo.xaml" />
+                <ResourceDictionary Source="/MediaSafe;component/Ui/Theme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

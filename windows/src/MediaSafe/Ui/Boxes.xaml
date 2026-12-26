@@ -1,0 +1,295 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:ui="clr-namespace:MediaSafe.Ui"
+                    xmlns:storage="clr-namespace:MediaSafe.Storage">
+
+    <!-- Окошки поверх главного окна. Кнопки внизу справа, как в Telegram Desktop. -->
+    <Style x:Key="BoxError" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+        <Setter Property="Foreground" Value="{DynamicResource RedText}" />
+        <Setter Property="Margin" Value="0,14,0,0" />
+    </Style>
+    <Style x:Key="BoxButtons" TargetType="StackPanel">
+        <Setter Property="Orientation" Value="Horizontal" />
+        <Setter Property="HorizontalAlignment" Value="Right" />
+        <Setter Property="Margin" Value="0,20,-6,-10" />
+    </Style>
+    <Style x:Key="Area" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="AcceptsReturn" Value="True" />
+        <Setter Property="MaxHeight" Value="150" />
+        <Setter Property="FontSize" Value="15" />
+    </Style>
+    <DataTemplate DataType="{x:Type ui:Shelf}">
+        <TextBlock Text="{Binding Text}" TextTrimming="CharacterEllipsis" MaxWidth="360" HorizontalAlignment="Left" />
+    </DataTemplate>
+    <DataTemplate DataType="{x:Type ui:CacheChoice}">
+        <TextBlock Text="{Binding Text}" />
+    </DataTemplate>
+    <DataTemplate DataType="{x:Type ui:LockChoice}">
+        <TextBlock Text="{Binding Text}" />
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type ui:QuestionModel}">
+        <StackPanel Width="380" Margin="24,20">
+            <TextBlock Style="{StaticResource BoxTitle}" Text="{Binding Title}" />
+            <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="{Binding Text}" />
+            <TextBlock Style="{StaticResource BoxError}" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <ProgressBar IsIndeterminate="True" Margin="0,16,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" />
+            <StackPanel Style="{StaticResource BoxButtons}">
+                <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
+                <Button Style="{StaticResource FlatButton}" Content="{Binding Accept}" Command="{Binding AgreeCommand}" IsEnabled="{Binding IsFree}" Visibility="{Binding IsCalm, Converter={StaticResource Visible}}" />
+                <Button Style="{StaticResource RedButton}" Content="{Binding Accept}" Command="{Binding AgreeCommand}" IsEnabled="{Binding IsFree}" Visibility="{Binding IsDangerous, Converter={StaticResource Visible}}" />
+            </StackPanel>
+        </StackPanel>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type ui:NoteModel}">
+        <StackPanel Width="380" Margin="24,20">
+            <TextBlock Style="{StaticResource BoxTitle}" Text="{Binding Title}" />
+            <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="{Binding Text}" />
+            <StackPanel Style="{StaticResource BoxButtons}">
+                <Button Style="{StaticResource FlatButton}" Content="Понятно" Command="{Binding CloseCommand}" />
+            </StackPanel>
+        </StackPanel>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type ui:CategoryNameModel}">
+        <StackPanel Width="372" Margin="24,20">
+            <TextBlock Style="{StaticResource BoxTitle}" Text="{Binding Title}" />
+            <TextBox ui:Look.Label="Название" ui:Look.Hint="Например, Лисы" MaxLength="100" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Margin="0,18,0,0">
+                <TextBox.InputBindings>
+                    <KeyBinding Key="Enter" Command="{Binding SaveCommand}" />
+                </TextBox.InputBindings>
+            </TextBox>
+            <TextBlock Style="{StaticResource Small}" Margin="0,12,0,0" Text="Название тоже шифруется, Telegram его не увидит." />
+            <TextBlock Style="{StaticResource BoxError}" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <StackPanel Style="{StaticResource BoxButtons}">
+                <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
+                <Button Style="{StaticResource FlatButton}" Content="{Binding Accept}" Command="{Binding SaveCommand}" IsEnabled="{Binding IsFree}" />
+            </StackPanel>
+        </StackPanel>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type ui:PickerModel}">
+        <StackPanel Width="420" Margin="24,20,24,14">
+            <DockPanel Margin="0,0,0,14">
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE711;" Command="{Binding CloseCommand}" Margin="0,-8,-12,-8" AutomationProperties.Name="Закрыть" />
+                <TextBlock Style="{StaticResource BoxTitle}" Text="Добавить группу или канал" />
+            </DockPanel>
+            <ui:PickerView />
+        </StackPanel>
+    </DataTemplate>
+
+    <!-- Добавление файлов -->
+    <DataTemplate DataType="{x:Type ui:ImportModel}">
+        <StackPanel Width="400" Margin="24,20">
+            <TextBlock Style="{StaticResource BoxTitle}" Text="{Binding Title}" />
+            <ItemsControl ItemsSource="{Binding Rows}" Focusable="False" Margin="0,14,0,0">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <DockPanel Margin="0,4">
+                            <Grid DockPanel.Dock="Left" Width="40" Height="40" Margin="0,0,12,0">
+                                <Ellipse Fill="{DynamicResource Accent}" />
+                                <TextBlock Style="{StaticResource Glyph}" Text="{Binding Glyph}" Foreground="White" FontSize="17" />
+                            </Grid>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Style="{StaticResource Name}" Text="{Binding Name}" ToolTip="{Binding Name}" />
+                                <TextBlock Style="{StaticResource OneLine}" Text="{Binding Size}" />
+                            </StackPanel>
+                        </DockPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Style="{StaticResource Small}" Margin="52,4,0,0" Text="{Binding More}" Visibility="{Binding More, Converter={StaticResource Visible}}" />
+            <TextBox ui:Look.Label="Название" MaxLength="250" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Margin="0,16,0,0" Visibility="{Binding IsSingle, Converter={StaticResource Visible}}" />
+            <ComboBox ui:Look.Label="Категория" ItemsSource="{Binding Shelves}" SelectedItem="{Binding Shelf}" Margin="0,16,0,0" />
+            <TextBox Style="{StaticResource Area}" ui:Look.Label="Комментарий" ui:Look.Hint="Необязательно" MaxLength="4000" Text="{Binding Comment, UpdateSourceTrigger=PropertyChanged}" Margin="0,16,0,0" />
+            <TextBox ui:Look.Label="Дата съёмки" ui:Look.Hint="Возьму из самого файла" MaxLength="20" Text="{Binding Date, UpdateSourceTrigger=PropertyChanged}" Margin="0,16,0,0" />
+            <TextBlock Style="{StaticResource Small}" Margin="0,14,0,0" Text="Исходные файлы останутся на своих местах, обычными. Если они больше не нужны, удалите их сами, когда увидите, что всё отправлено." />
+            <TextBlock Style="{StaticResource BoxError}" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <StackPanel Style="{StaticResource BoxButtons}">
+                <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
+                <Button Style="{StaticResource FlatButton}" Content="Зашифровать и отправить" Command="{Binding SendCommand}" />
+            </StackPanel>
+        </StackPanel>
+    </DataTemplate>
+
+    <!-- Сведения и правка -->
+    <DataTemplate DataType="{x:Type ui:EditModel}">
+        <StackPanel Width="400" Margin="24,20">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE711;" Command="{Binding CloseCommand}" Margin="0,-8,-12,-8" AutomationProperties.Name="Закрыть" />
+                <TextBlock Style="{StaticResource BoxTitle}" Text="Сведения" />
+            </DockPanel>
+            <DockPanel Margin="0,16,0,0">
+                <Grid DockPanel.Dock="Left" Width="84" Height="64" Margin="0,0,14,0">
+                    <ui:Thumb Item="{Binding Item}" Back="{DynamicResource TileBack}" />
+                    <TextBlock Style="{StaticResource Glyph}" Text="{Binding Item.Glyph}" FontSize="24" Foreground="{DynamicResource Accent}" Visibility="{Binding Item.HasThumb, Converter={StaticResource Hidden}}" />
+                </Grid>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Style="{StaticResource Body}" Text="{Binding Facts}" />
+                    <TextBlock Style="{StaticResource Small}" Foreground="{DynamicResource Link}" Text="{Binding State}" Visibility="{Binding State, Converter={StaticResource Visible}}" />
+                    <Button Style="{StaticResource LinkButton}" Content="Сохранить обычную копию" Command="{Binding SaveCopyCommand}" Margin="0,4,0,0" />
+                </StackPanel>
+            </DockPanel>
+            <TextBox ui:Look.Label="Название" MaxLength="250" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Margin="0,20,0,0" />
+            <ComboBox ui:Look.Label="Категория" ItemsSource="{Binding Shelves}" SelectedItem="{Binding Shelf}" Margin="0,16,0,0" />
+            <TextBox Style="{StaticResource Area}" ui:Look.Label="Комментарий" ui:Look.Hint="Необязательно" MaxLength="4000" Text="{Binding Comment, UpdateSourceTrigger=PropertyChanged}" Margin="0,16,0,0" />
+            <TextBox ui:Look.Label="Дата съёмки" MaxLength="20" Text="{Binding Date, UpdateSourceTrigger=PropertyChanged}" Margin="0,16,0,0" />
+            <TextBlock Style="{StaticResource BoxError}" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <ProgressBar IsIndeterminate="True" Margin="0,16,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" />
+            <StackPanel Style="{StaticResource BoxButtons}">
+                <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
+                <Button Style="{StaticResource FlatButton}" Content="Сохранить" Command="{Binding SaveCommand}" IsEnabled="{Binding IsFree}" />
+            </StackPanel>
+        </StackPanel>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type ui:MoveModel}">
+        <DockPanel Width="380" MaxHeight="{DynamicResource BoxHeight}">
+            <TextBlock DockPanel.Dock="Top" Style="{StaticResource BoxTitle}" Text="{Binding Title}" Margin="24,20,24,10" />
+            <StackPanel DockPanel.Dock="Bottom" Margin="24,0,24,20">
+                <TextBlock Style="{StaticResource BoxError}" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+                <ProgressBar IsIndeterminate="True" Margin="0,12,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" />
+                <StackPanel Style="{StaticResource BoxButtons}">
+                    <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
+                </StackPanel>
+            </StackPanel>
+            <ScrollViewer>
+                <ItemsControl ItemsSource="{Binding Shelves}" Focusable="False" IsEnabled="{Binding IsFree}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE8B7;" Content="{Binding Text}" Command="{Binding DataContext.MoveCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </DockPanel>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type ui:SavingModel}">
+        <StackPanel Width="372" Margin="24,20">
+            <TextBlock Style="{StaticResource BoxTitle}" Text="Сохраняю обычную копию" />
+            <TextBlock Style="{StaticResource OneLine}" Text="{Binding Text}" Margin="0,10,0,0" />
+            <ProgressBar Value="{Binding Percent, Mode=OneWay}" Margin="0,14,0,0" Visibility="{Binding Error, Converter={StaticResource Hidden}}" />
+            <TextBlock Style="{StaticResource BoxError}" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <StackPanel Style="{StaticResource BoxButtons}">
+                <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
+            </StackPanel>
+        </StackPanel>
+    </DataTemplate>
+
+    <!-- Смена пароля -->
+    <DataTemplate DataType="{x:Type ui:PasswordModel}">
+        <ui:PasswordView />
+    </DataTemplate>
+
+    <!-- Ключ восстановления -->
+    <DataTemplate DataType="{x:Type ui:RecoveryModel}">
+        <ui:RecoveryView />
+    </DataTemplate>
+
+    <!-- Что видит Telegram -->
+    <DataTemplate DataType="{x:Type ui:PrivacyModel}">
+        <DockPanel Width="452" MaxHeight="{DynamicResource BoxHeight}">
+            <DockPanel DockPanel.Dock="Top" Margin="24,20,14,6">
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE711;" Command="{Binding CloseCommand}" Margin="0,-8,0,-8" AutomationProperties.Name="Закрыть" />
+                <TextBlock Style="{StaticResource BoxTitle}" Text="Что видит Telegram" />
+            </DockPanel>
+            <ScrollViewer>
+                <StackPanel Margin="24,6,24,22">
+                    <TextBlock Style="{StaticResource Name}" Foreground="{DynamicResource Green}" Text="Не видит" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0" Text="Сами фото, видео, звук и файлы. Миниатюры, названия, комментарии, категории и даты съёмки. Пароль и ключ архива. Всё это шифруется на вашем компьютере, а в Telegram уходит набор случайных на вид байтов со случайным именем." />
+                    <TextBlock Style="{StaticResource Name}" Foreground="{DynamicResource NoticeTitle}" Text="Видит" Margin="0,18,0,0" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0" Text="Что у вас есть эта группа, как она называется и кто в ней состоит. Когда и сколько файлов вы отправили, скачали и удалили. Размер каждого зашифрованного файла, а он почти равен размеру исходного. С какого адреса в интернете и с какого устройства вы вошли." />
+                    <TextBlock Style="{StaticResource Name}" Text="От чего программа не защитит" Margin="0,18,0,0" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0" Text="От вируса на самом компьютере, от того, кто узнал пароль и получил ключ, и от того, кто смотрит вам через плечо. Удалённое из группы вернуть нельзя, даже с ключом. Поэтому самое важное храните ещё где-нибудь." />
+                    <TextBlock Style="{StaticResource Small}" Margin="0,18,0,0" Text="Шифрование: AES-256-GCM, ключ из пароля получается через Argon2id. Это общепринятые способы, своих мы не придумывали." />
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </DataTemplate>
+
+    <!-- Настройки -->
+    <Style x:Key="SampleBubble" TargetType="Border">
+        <Setter Property="Height" Value="13" />
+        <Setter Property="CornerRadius" Value="6.5" />
+    </Style>
+    <DataTemplate DataType="{x:Type ui:OptionsModel}">
+        <DockPanel Width="440" MaxHeight="{DynamicResource BoxHeight}">
+            <DockPanel DockPanel.Dock="Top" Margin="22,18,14,10">
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE711;" Command="{Binding CloseCommand}" Margin="0,-6,0,-6" AutomationProperties.Name="Закрыть" />
+                <TextBlock Style="{StaticResource BoxTitle}" Text="Настройки" />
+            </DockPanel>
+            <ScrollViewer>
+                <StackPanel Margin="0,0,0,14">
+                    <DockPanel Margin="22,6,22,14">
+                        <Grid DockPanel.Dock="Left" Width="56" Height="56" Margin="0,0,16,0">
+                            <Ellipse Fill="{DynamicResource Accent}" />
+                            <TextBlock Text="{Binding Initial}" Foreground="White" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Style="{StaticResource Name}" FontSize="16" Text="{Binding Account}" />
+                            <TextBlock Style="{StaticResource Small}" Text="Аккаунт Telegram" />
+                        </StackPanel>
+                    </DockPanel>
+                    <Rectangle Height="8" Fill="{DynamicResource Over}" />
+
+                    <TextBlock Style="{StaticResource Section}" Text="Замок" />
+                    <ComboBox ui:Look.Label="Запирать архив без дела" ItemsSource="{Binding LockChoices}" SelectedItem="{Binding LockAfter}" Margin="22,0,22,6" FontSize="15" />
+                    <TextBlock Style="{StaticResource Small}" Margin="22,2,22,6" Text="Когда вы блокируете сам Windows, архив запирается сразу." />
+                    <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding HideOnShots}" AutomationProperties.Name="Прятать окно на снимках экрана">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Body}" Text="Прятать окно на снимках экрана" />
+                            <TextBlock Style="{StaticResource Small}" Text="И от тех, кому вы показываете свой экран." />
+                        </StackPanel>
+                    </CheckBox>
+                    <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE72E;" Content="Сменить пароль архива" Command="{Binding ChangePasswordCommand}" />
+                    <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления" Command="{Binding SaveKeyCommand}" />
+                    <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE890;" Content="Что видит Telegram" Command="{Binding ShowPrivacyCommand}" />
+
+                    <TextBlock Style="{StaticResource Section}" Text="Копии на этом компьютере" />
+                    <TextBlock Style="{StaticResource Small}" Margin="22,0,22,12" Text="Скачанное остаётся здесь зашифрованным, чтобы не скачивать его снова. Когда места не хватает, первым стирается то, что вы дольше не открывали." />
+                    <ComboBox ui:Look.Label="Отвести под них не больше" ItemsSource="{Binding CacheChoices}" SelectedItem="{Binding CacheLimit}" Margin="22,0,22,6" FontSize="15" />
+                    <TextBlock Style="{StaticResource Small}" Margin="22,2,22,6" Text="{Binding CacheUsed}" />
+                    <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE74D;" Content="Очистить" Command="{Binding ClearCacheCommand}" />
+
+                    <TextBlock Style="{StaticResource Section}" Text="Оформление" />
+                    <UniformGrid Rows="1" Margin="16,2,16,14">
+                        <RadioButton Style="{StaticResource ThemeCard}" IsChecked="{Binding Theme, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:ThemeChoice.Light}}" AutomationProperties.Name="Светлая">
+                            <Border Height="72" CornerRadius="7" Background="#B9DDF1">
+                                <StackPanel VerticalAlignment="Center" Margin="11,0">
+                                    <Border Style="{StaticResource SampleBubble}" Background="White" Width="58" HorizontalAlignment="Left" Margin="0,0,0,7" />
+                                    <Border Style="{StaticResource SampleBubble}" Background="#40A7E3" Width="66" HorizontalAlignment="Right" />
+                                </StackPanel>
+                            </Border>
+                        </RadioButton>
+                        <RadioButton Style="{StaticResource ThemeCard}" IsChecked="{Binding Theme, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:ThemeChoice.Dark}}" AutomationProperties.Name="Тёмная">
+                            <Border Height="72" CornerRadius="7" Background="#1B1E20">
+                                <StackPanel VerticalAlignment="Center" Margin="11,0">
+                                    <Border Style="{StaticResource SampleBubble}" Background="#2D3236" Width="58" HorizontalAlignment="Left" Margin="0,0,0,7" />
+                                    <Border Style="{StaticResource SampleBubble}" Background="#3D9FDB" Width="66" HorizontalAlignment="Right" />
+                                </StackPanel>
+                            </Border>
+                        </RadioButton>
+                        <RadioButton Style="{StaticResource ThemeCard}" IsChecked="{Binding Theme, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:ThemeChoice.System}}" AutomationProperties.Name="Как в Windows">
+                            <Border Height="72" CornerRadius="7">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                        <GradientStop Color="#B9DDF1" Offset="0.5" />
+                                        <GradientStop Color="#1B1E20" Offset="0.5" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                            </Border>
+                        </RadioButton>
+                    </UniformGrid>
+
+                    <Rectangle Height="8" Fill="{DynamicResource Over}" Margin="0,4,0,6" />
+                    <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xF3B1;" Foreground="{DynamicResource RedText}" Content="Выйти из Telegram" Command="{Binding SignOutCommand}" />
+                    <TextBlock Style="{StaticResource Small}" Margin="22,12,22,4" Text="{Binding Version}" />
+                    <TextBlock Style="{StaticResource Small}" Margin="22,0,22,0" Text="Программа неофициальная и с компанией Telegram не связана. Работает через официальную библиотеку TDLib." />
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </DataTemplate>
+</ResourceDictionary>

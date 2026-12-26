@@ -1,0 +1,415 @@
+using System.Windows.Threading;
+using MediaSafe.Crypto;
+using MediaSafe.Fakes;
+using MediaSafe.Storage;
+using MediaSafe.Ui;
+using MediaSafe.Vault;
+using MediaSafe.Work;
+
+namespace MediaSafe.Tests;
+
+/// <summary>Окно без самого окна: что в списках, на плитках и в окошках.</summary>
+public sealed class ShellTests : LabTests
+{
+    private readonly List<DialogModel> asked = [];
+    private readonly List<string> told = [];
+
+    /// <summary>Модели окна живут в одном потоке, как и в настоящей программе.</summary>
+    private static Task OnScreen(Func<Task> work)
+    {
+        var done = new TaskCompletionSource();
+        var screen = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            Dispatcher.CurrentDispatcher.BeginInvoke(async () =>
+            {
+                try
+                {
+                    await work();
+                    done.SetResult();
+                }
+                catch (Exception e)
+                {
+                    done.SetException(e);
+                }
+                Dispatcher.CurrentDispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
+            });
+            Dispatcher.Run();
+        }) { IsBackground = true };
+        screen.SetApartmentState(ApartmentState.STA);
+        screen.Start();
+        return done.Task;
+    }
+
+    private ShellModel Open(Device device) => new(device.Engine, new Themes(device.Engine.Options, () => false), asked.Add, (text, _) => told.Add(text));
+
+    private static Task See(ShellModel shell, Func<bool> ready, string what) => Until(() =>
+    {
+        shell.Refresh();
+        return ready();
+    }, what);
+
+    private static List<ItemModel> Items(ShellModel shell) => [.. shell.Rows.SelectMany(row => row switch
+    {
+        TileRow line => line.Items,
+        ItemModel item => [item],
+        _ => [],
+    })];
+
+    private static string Names(ShellModel shell) => string.Join(", ", Items(shell).Select(item => item.Name));
+    private static CategoryRow Category(ShellModel shell, string name) => shell.Places.OfType<CategoryRow>().Single(row => row.Title == name);
+
+    private T Asked<T>() where T : DialogModel => Assert.IsType<T>(asked[^1]);
+
+    /// <summary>Три категории и пять материалов с разными датами и размерами.</summary>
+    private async Task<(Device Device, FakeChat Chat, ShellModel Shell)> Filled()
+    {
+        var (device, chat) = await NewArchive();
+        var shell = Open(device);
+        var foxes = device.Engine.AddCategory(chat.ChatId, "Лисы");
+        var dogs = device.Engine.AddCategory(chat.ChatId, "Собаки");
+        foreach (var (name, category, comment, day, size) in new[]
+        {
+            ("Лиса 10.jpg", foxes, "у реки", "2026-12-25", 5000), ("Лиса 9.jpg", foxes, "", "2026-12-20", 7000), ("Прыжок.mp4", foxes, "Лисёнок прыгает", "2026-11-03", 90_000),
+            ("Пёс.jpg", dogs, "", "2025-05-06", 6000), ("Записка.txt", "", "", "2024-01-02", 300),
+        })
+            await device.Pack(chat, Source(name, size), new Draft(name, category, comment, DateTimeOffset.Parse(day + "T12:00:00+03:00")));
+        await Sent(device);
+        await See(shell, () => Items(shell).Count == 5, "пять материалов на экране");
+        return (device, chat, shell);
+    }
+
+    [Fact]
+    public Task Groups_unfold_into_categories_and_each_shows_its_own() => OnScreen(async () =>
+    {
+        var (_, _, shell) = await Filled();
+        Assert.Equal(["Мой архив", "Лисы", "Собаки", "Без категории", "Новая категория"], shell.Places.Select(row => row.Title));
+        Assert.Equal(["", "3", "1", "1", ""], shell.Places.Select(row => row.Count));
+        Assert.Equal("5 материалов", ((ArchiveRow)shell.Places[0]).About);
+        Assert.StartsWith("5 материалов", shell.About);
+
+        shell.Place = Category(shell, "Лисы");
+        Assert.Equal(("Лисы", "Лиса 10.jpg, Лиса 9.jpg, Прыжок.mp4"), (shell.Title, Names(shell)));
+        shell.Place = Category(shell, "Без категории");
+        Assert.Equal("Записка.txt", Names(shell));
+        shell.ToggleExpandedCommand.Execute((ArchiveRow)shell.Places[0]);
+        Assert.Single(shell.Places);
+        Assert.Equal("Мой архив", shell.Title);
+    });
+
+    [Fact]
+    public Task Order_view_and_search_work_together() => OnScreen(async () =>
+    {
+        var (device, _, shell) = await Filled();
+        // Заголовки месяцев, а ряды по три плитки.
+        shell.Fit(560);
+        shell.Refresh();
+        Assert.Equal(DateTime.Today.Year == 2026 ? "Декабрь" : "Декабрь 2026", ((HeadingRow)shell.Rows[0]).Text);
+        Assert.Equal((3, 2), (((TileRow)shell.Rows[1]).Columns, ((TileRow)shell.Rows[1]).Items.Count));
+
+        shell.SortAsCommand.Execute(SortBy.Size);
+        shell.Refresh();
+        Assert.Equal("Прыжок.mp4, Лиса 9.jpg, Пёс.jpg, Лиса 10.jpg, Записка.txt", Names(shell));
+        shell.SortAsCommand.Execute(SortBy.Name);
+        shell.ToggleViewCommand.Execute(null);
+        shell.Refresh();
+        // «Лиса 9» раньше «Лиса 10»: числа сравниваются как числа.
+        Assert.Equal("Записка.txt, Лиса 9.jpg, Лиса 10.jpg, Пёс.jpg, Прыжок.mp4", Names(shell));
+        Assert.All(shell.Rows, row => Assert.IsType<ItemModel>(row));
+        shell.SortAsCommand.Execute(SortBy.Name);
+        shell.Refresh();
+        Assert.StartsWith("Прыжок.mp4", Names(shell));
+        shell.SortAsCommand.Execute(SortBy.Type);
+        shell.Refresh();
+        Assert.Equal(["Фото", "Видео", "Файл"], shell.Rows.OfType<HeadingRow>().Select(row => row.Text));
+        shell.SortAsCommand.Execute(SortBy.Date);
+
+        foreach (var (text, found) in new[]
+        {
+            ("река", ""), ("реки", "Лиса 10.jpg"), ("лисенок", "Прыжок.mp4"), ("ЛИСЫ", "Лиса 10.jpg, Лиса 9.jpg, Прыжок.mp4"), ("собаки", "Пёс.jpg"), ("пес", "Пёс.jpg"),
+            ("06.05.2025", "Пёс.jpg"), ("6 мая 2025", "Пёс.jpg"), ("ноябрь", "Прыжок.mp4"), ("декабрь лиса", "Лиса 10.jpg, Лиса 9.jpg"), ("2024", "Записка.txt"), ("видео", "Прыжок.mp4"),
+        })
+        {
+            shell.Search = text;
+            Assert.True(Names(shell) == found, $"«{text}»: {Names(shell)}");
+        }
+        Assert.False(shell.CanAttach);
+        shell.Search = "";
+        Assert.Equal(5, Items(shell).Count);
+        Assert.True(device.Engine.Options.Current.ShowAsList);
+    });
+
+    [Fact]
+    public Task Several_items_are_moved_and_deleted_at_once() => OnScreen(async () =>
+    {
+        var (device, chat, shell) = await Filled();
+        foreach (var item in Items(shell).Where(item => item.Name.StartsWith("Лиса"))) shell.TogglePicked(item);
+        Assert.Equal("Выбрано: 2", shell.PickedText);
+        // Пока что-то выбрано, нажатие выбирает, а не открывает.
+        shell.OpenItemCommand.Execute(Items(shell).Single(item => item.Name == "Пёс.jpg"));
+        Assert.Equal((3, null), (shell.Picked, shell.Viewer));
+        shell.MovePickedCommand.Execute(null);
+        var move = Asked<MoveModel>();
+        Assert.Equal(["Без категории", "Лисы", "Собаки"], move.Shelves.Select(shelf => shelf.Text));
+        await move.MoveCommand.ExecuteAsync(move.Shelves.Single(shelf => shelf.Text == "Собаки"));
+        Assert.Equal(("", false), (move.Error, shell.IsPicking));
+        shell.Refresh();
+        Assert.Equal(["1", "3"], new[] { "Лисы", "Собаки" }.Select(name => Category(shell, name).Count));
+        await Sent(device);
+
+        shell.Place = Category(shell, "Собаки");
+        shell.PickAllCommand.Execute(null);
+        shell.DeletePickedCommand.Execute(null);
+        var question = Asked<QuestionModel>();
+        Assert.Contains("Удалить 3 материала", question.Title);
+        Assert.Equal(5, device.Archive(chat).Items.Count);
+        await question.AgreeCommand.ExecuteAsync(null);
+        await See(shell, () => device.Archive(chat).Items.Count == 2, "удалено");
+        // Остались две категории, видео и записка: по карточке на каждую и по файлу на материал.
+        await Until(() => chat.Messages.Count == 6, "в Telegram не осталось ни файлов, ни прежних карточек");
+    });
+
+    [Fact]
+    public Task A_removed_category_keeps_its_items() => OnScreen(async () =>
+    {
+        var (device, chat, shell) = await Filled();
+        shell.RenameCategoryCommand.Execute(Category(shell, "Лисы"));
+        var name = Asked<CategoryNameModel>();
+        name.Name = "собаки";
+        await name.SaveCommand.ExecuteAsync(null);
+        Assert.Contains("уже есть", name.Error);
+        name.Name = "Рыжие";
+        await name.SaveCommand.ExecuteAsync(null);
+        shell.Refresh();
+        Assert.Equal("3", Category(shell, "Рыжие").Count);
+        shell.RemoveCategoryCommand.Execute(Category(shell, "Рыжие"));
+        await Asked<QuestionModel>().AgreeCommand.ExecuteAsync(null);
+        shell.Refresh();
+        Assert.Equal(["Собаки", "Без категории"], shell.Places.OfType<CategoryRow>().Select(row => row.Title));
+        Assert.Equal("4", Category(shell, "Без категории").Count);
+        Assert.Equal(5, device.Archive(chat).Items.Count);
+    });
+
+    [Fact]
+    public Task Chosen_files_go_where_they_were_told_and_repeats_are_named() => OnScreen(async () =>
+    {
+        var (device, chat, shell) = await Filled();
+        shell.Place = Category(shell, "Собаки");
+        var folder = Directory.CreateDirectory(Path.Combine(Home, "папка", "внутри")).FullName;
+        File.WriteAllBytes(Path.Combine(folder, "Щенок.jpg"), Content("Щенок.jpg", 4000));
+        shell.Accept([Path.Combine(Home, "папка"), Source("Лиса 9.jpg", 7000)]);
+        var import = Asked<ImportModel>();
+        Assert.Equal(("Добавить 2 файла", "Собаки", false), (import.Title, import.Shelf.Text, import.IsSingle));
+        import.Date = "31 февраля";
+        import.SendCommand.Execute(null);
+        Assert.NotEqual("", import.Error);
+        (import.Date, import.Comment) = ("01.12.2023", "  во дворе ");
+        // Один из файлов исчез, пока окошко было открыто.
+        shell.Accept([Source("Пропажа.jpg", 1000)]);
+        var second = Asked<ImportModel>();
+        File.Delete(Source("Пропажа.jpg", 1000));
+        import.SendCommand.Execute(null);
+        second.SendCommand.Execute(null);
+        await Until(() => device.Engine.Importer.Report is not null, "всё обработано");
+        var summary = device.Engine.Importer.Report!;
+        shell.Refresh();
+        var puppy = device.Item(chat, "Щенок.jpg")!;
+        Assert.Equal(("во дворе", "01.12.2023", "Собаки"), (puppy.Comment, Words.Date(puppy.Created), device.Archive(chat).Categories[puppy.Category].Card.Name));
+        Assert.Equal(6, device.Archive(chat).Items.Count);
+        // Журнал сбоев открыт, поэтому названий в нём быть не должно.
+        var log = Path.Combine(device.Folder, "errors.log");
+        Assert.DoesNotContain("Пропажа", File.Exists(log) ? File.ReadAllText(log) : "");
+    });
+
+    [Fact]
+    public Task The_viewer_shows_only_media_and_forgets_everything_when_closed() => OnScreen(async () =>
+    {
+        var (device, _, shell) = await Filled();
+        // Файл, который нечем показать, открывает свои сведения.
+        shell.OpenItemCommand.Execute(Items(shell).Single(item => item.Name == "Записка.txt"));
+        Assert.Contains("файл, 300 Б", Asked<EditModel>().Facts);
+        Assert.Null(shell.Viewer);
+        shell.OpenItemCommand.Execute(Items(shell)[1]);
+        var viewer = shell.Viewer!;
+        Assert.Equal(("Лиса 9.jpg", "2 из 4", true, true), (viewer.Title, viewer.Place, viewer.HasPrevious, viewer.HasNext));
+        // Содержимое в тесте не настоящая картинка, и программа честно об этом говорит.
+        await Until(() => viewer.Error.Length > 0, "сказано, что картинка не открывается");
+        Assert.Contains("не умеет открывать", viewer.Error);
+        viewer.PreviousCommand.Execute(null);
+        Assert.Equal((false, "Лиса 10.jpg"), (viewer.HasPrevious, viewer.Title));
+
+        device.Engine.Lock();
+        shell.Dispose();
+        Assert.Null(shell.Viewer);
+        Assert.Empty(shell.Rows);
+        Assert.Empty(shell.Places);
+    });
+
+    [Fact]
+    public Task A_damaged_photo_is_called_damaged() => OnScreen(async () =>
+    {
+        var (device, chat) = await NewArchive();
+        var shell = Open(device);
+        var photo = Assert.IsType<PackResult.Packed>(await device.Pack(chat, Path.Combine(AppContext.BaseDirectory, "vectors", "media", "turned.jpg"), new Draft("Настоящий снимок.jpg"))).Item;
+        await Sent(device);
+        await See(shell, () => Items(shell).Count == 1, "снимок на экране");
+        shell.OpenItemCommand.Execute(Items(shell)[0]);
+        await Until(() => shell.Viewer!.Photo is not null, "целый снимок открылся");
+        Assert.Equal("", shell.Viewer!.Error);
+        shell.CloseViewer();
+
+        device.Engine.Cache.Clear();
+        var stored = Cloud.PathOf(chat, chat.Messages.First(message => message.Name == DocName.Data(photo.Id, 0).ToString()).Id);
+        var data = File.ReadAllBytes(stored);
+        data[data.Length / 2] ^= 1;
+        File.WriteAllBytes(stored, data);
+        shell.OpenItemCommand.Execute(Items(shell)[0]);
+        await Until(() => shell.Viewer!.Error.Length > 0, "сказано о повреждении");
+        Assert.Equal((null, "Файл повреждён или зашифрован другим ключом. Показать его нельзя."), (shell.Viewer!.Shown, shell.Viewer.Error));
+    });
+
+    [Fact]
+    public Task A_copy_is_saved_only_when_it_is_whole() => OnScreen(async () =>
+    {
+        var (device, chat, shell) = await Filled();
+        var target = Directory.CreateDirectory(Path.Combine(Home, "копии")).FullName;
+        File.WriteAllText(Path.Combine(target, "Пёс.jpg"), "чужой файл");
+        var dog = Items(shell).Single(item => item.Name == "Пёс.jpg");
+        var files = ShellModel.Spread([dog, dog], target);
+        Assert.Equal(["Пёс (2).jpg", "Пёс (3).jpg"], files.Select(file => Path.GetFileName(file.Item2)));
+        await device.Engine.Saver.Save(chat.ChatId, dog.Card, files[0].Item2, _ => { }, default);
+        Assert.Equal(Content("Пёс.jpg", 6000), File.ReadAllBytes(files[0].Item2));
+        Assert.Equal(dog.Card.Created.UtcDateTime, File.GetLastWriteTimeUtc(files[0].Item2));
+
+        device.Engine.Cache.Clear();
+        var stored = Cloud.PathOf(chat, chat.Messages.First(message => message.Name == DocName.Data(dog.Id, 0).ToString()).Id);
+        var data = File.ReadAllBytes(stored);
+        data[^20] ^= 1;
+        File.WriteAllBytes(stored, data);
+        await Assert.ThrowsAsync<SealBrokenException>(() => device.Engine.Saver.Save(chat.ChatId, dog.Card, files[1].Item2, _ => { }, default));
+        Assert.Equal(2, Directory.GetFiles(target).Length);
+        Assert.Equal("CON_ф_.txt", ShellModel.CleanName("CON:ф?.txt"));
+    });
+}
+
+/// <summary>Замок и первый запуск.</summary>
+public sealed class LockTests : LabTests
+{
+    [Fact]
+    public async Task Without_anyone_at_the_computer_the_archive_locks_itself()
+    {
+        var chat = Cloud.AddChat("Мой архив");
+        var device = await NewDevice();
+        device.Engine.Keys.Create(Device.Password);
+        await device.Connect(chat);
+        await Pack(device, chat, Source("Лиса.jpg"));
+        device.Engine.Options.Update(options => options with { LockAfterMinutes = 1 });
+        var done = new TaskCompletionSource();
+        var screen = new Thread(() =>
+        {
+            try
+            {
+                var model = new AppModel(device.Engine, new Themes(device.Engine.Options, () => false), new FastTime(60));
+                Assert.IsType<ShellModel>(model.Screen);
+                var frame = new DispatcherFrame();
+                var watch = new DispatcherTimer(TimeSpan.FromMilliseconds(50), DispatcherPriority.Background, (_, _) =>
+                {
+                    if (model.Screen is LockModel) frame.Continue = false;
+                }, Dispatcher.CurrentDispatcher);
+                new DispatcherTimer(TimeSpan.FromSeconds(8), DispatcherPriority.Background, (_, _) => frame.Continue = false, Dispatcher.CurrentDispatcher).Start();
+                Dispatcher.PushFrame(frame);
+                watch.Stop();
+                var locked = Assert.IsType<LockModel>(model.Screen);
+                Assert.True(model.HasSecrets);
+                Assert.Empty(device.Engine.Catalog.All);
+
+                // Неверный пароль не открывает, верный возвращает всё на место.
+                frame = new DispatcherFrame();
+                locked.Rejected += () => frame.Continue = false;
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+                locked.Unlock("не тот пароль").Watch("Тест");
+                Dispatcher.PushFrame(frame);
+                Assert.Equal("Пароль не подошёл.", locked.Error);
+                device.Engine.Options.Update(options => options with { LockAfterMinutes = 0 });
+                frame = new DispatcherFrame();
+                model.PropertyChanged += (_, change) => frame.Continue &= change.PropertyName != nameof(AppModel.Screen);
+                locked.Unlock(Device.Password).Watch("Тест");
+                Dispatcher.PushFrame(frame);
+                Assert.Single(Assert.IsType<ShellModel>(model.Screen).Places.OfType<ArchiveRow>());
+                done.SetResult();
+            }
+            catch (Exception e)
+            {
+                done.SetException(e);
+            }
+        }) { IsBackground = true };
+        screen.SetApartmentState(ApartmentState.STA);
+        screen.Start();
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
+    public async Task What_was_still_being_encrypted_is_not_lost_when_the_archive_locks()
+    {
+        var (device, chat) = await NewArchive();
+        Assert.True(device.Engine.Importer.Add([.. Enumerable.Range(0, 6).Select(number => new ImportJob(chat.ChatId, Source($"Видео {number}.mp4", 6_000_000), new Draft($"Видео {number}.mp4")))]));
+        await Until(() => device.Engine.Importer.View is { Number: >= 2 }, "шифрование идёт");
+        device.Engine.Lock();
+        Assert.False(device.Engine.Importer.IsBusy && device.Engine.Keys.Key is not null);
+        await Until(() => !device.Engine.Importer.IsBusy, "всё зашифровано");
+        await Sent(device);
+        device.Engine.Keys.Unlock(Device.Password);
+        await Until(() => device.Archive(chat).Items.Count == 6, "все шесть видны после открытия");
+        Assert.Equal(Content("Видео 5.mp4", 6_000_000), device.Read(chat, device.Item(chat, "Видео 5.mp4")!));
+        // Повторы находятся и после этого.
+        Assert.IsType<PackResult.Duplicate>(await device.Pack(chat, Source("Видео 3.mp4", 6_000_000), new Draft("ещё раз")));
+    }
+
+    [Fact]
+    public async Task A_queue_that_the_catalogue_did_not_remember_is_still_visible()
+    {
+        var (device, chat) = await NewArchive();
+        device.Engine.Catalog.Save();
+        Cloud.FateOf = _ => new Fate.StopAt(1000);
+        await Pack(device, chat, Source("Лиса.jpg"));
+        // Программа исчезла раньше, чем записала каталог.
+        await device.Crash();
+        await device.Start();
+        device.Engine.Keys.Unlock(Device.Password);
+        Assert.NotNull(device.Item(chat, "Лиса.jpg"));
+    }
+
+    [Fact]
+    public async Task Starting_again_keeps_the_old_key_aside()
+    {
+        var (device, _) = await NewArchive();
+        var recovery = device.Engine.Keys.Export("п");
+        device.Engine.Keys.SetAside();
+        Assert.Equal(LockState.Empty, device.Engine.Keys.State);
+        Assert.Single(Directory.GetFiles(device.Folder, "key.bin.*.old"));
+        Assert.True(device.Engine.Keys.Import(recovery, "п", "новый пароль"));
+        Assert.Equal((true, false), (device.Engine.Keys.IsRight("новый пароль"), device.Engine.Keys.IsRight(Device.Password)));
+        Assert.True(device.Engine.Keys.ChangePassword("новый пароль", "ещё новее"));
+        device.Engine.Lock();
+        Assert.Equal((false, true), (device.Engine.Keys.Unlock("новый пароль"), device.Engine.Keys.Unlock("ещё новее")));
+    }
+}
+
+public sealed class WordsTests
+{
+    [Theory]
+    [InlineData("26.12.2026", "26.12.2026 00:00")]
+    [InlineData(" 6.1.26 9:05 ", "06.01.2026 09:05")]
+    [InlineData("26.12.2026, 15:30", "26.12.2026 15:30")]
+    [InlineData("31.02.2026", null)]
+    [InlineData("вчера", null)]
+    public void Dates_are_read_the_way_people_write_them(string text, string? wanted) => Assert.Equal(wanted, Words.ParseDate(text) is { } date ? Words.Typed(date) : null);
+
+    [Fact]
+    public void Numbers_have_the_right_endings()
+    {
+        Assert.Equal(["1 материал", "2 материала", "5 материалов", "11 материалов", "21 материал"], new long[] { 1, 2, 5, 11, 21 }.Select(Words.Items));
+        Assert.Equal(["0:07", "1:01:01", "12:05"], new[] { 7.9, 3661, 725 }.Select(Words.Length));
+        Assert.Equal(["512 Б", "1,5 МБ", "22,4 МБ"], new long[] { 512, 1_572_864, 23_488_102 }.Select(Words.Size));
+    }
+}

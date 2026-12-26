@@ -1,0 +1,51 @@
+<Window x:Class="MediaSafe.Ui.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="clr-namespace:MediaSafe.Ui"
+        Title="МедиаСейф" Width="1160" Height="780" MinWidth="800" MinHeight="540"
+        WindowStartupLocation="CenterScreen" Icon="/MediaSafe;component/Assets/app.ico"
+        Background="{DynamicResource Back}" Foreground="{DynamicResource Ink}"
+        FontFamily="{StaticResource Letters}" FontSize="14"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/MediaSafe;component/Ui/Boxes.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <DataTemplate DataType="{x:Type ui:SetupModel}">
+                <ui:SetupView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type ui:LockModel}">
+                <ui:LockView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type ui:ShellModel}">
+                <ui:ShellView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type ui:ViewerModel}">
+                <ui:ViewerView />
+            </DataTemplate>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid>
+        <ContentControl x:Name="Screen" Content="{Binding Screen}" Focusable="False" />
+        <ContentControl x:Name="Viewer" Content="{Binding Screen.Viewer, FallbackValue={x:Null}}" Focusable="False" />
+
+        <Grid x:Name="Veil" Background="#73000000" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" MouseDown="OnVeilClick">
+            <Border x:Name="Box" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20" CornerRadius="10" Background="{DynamicResource Box}">
+                <ScrollViewer>
+                    <ContentControl Content="{Binding Dialog}" Focusable="False" />
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <!-- Короткая надпись внизу, как в Telegram -->
+        <Border VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="20,0,20,76" CornerRadius="10" Background="#E62B3036" Padding="18,11" MaxWidth="640" Visibility="{Binding Notice, Converter={StaticResource Visible}}">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{Binding Notice}" Foreground="White" FontSize="14" TextWrapping="Wrap" MaxWidth="470" VerticalAlignment="Center" />
+                <Button Style="{StaticResource LinkButton}" Foreground="#7CC9F5" FontWeight="SemiBold" Content="Показать" Command="{Binding ShowFileCommand}" Margin="18,0,0,0" VerticalAlignment="Center" Visibility="{Binding CanShowFile, Converter={StaticResource Visible}}" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

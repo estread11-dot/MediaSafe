@@ -1,0 +1,197 @@
+package com.mediasafe.app.vault
+
+import com.mediasafe.app.crypto.SealBrokenException
+import com.mediasafe.app.crypto.Sealed
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.nio.ByteBuffer
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+enum class ItemType(val label: String) {
+    PHOTO("photo"), VIDEO("video"), AUDIO("audio"), FILE("file");
+
+    companion object {
+        fun of(label: String) = entries.firstOrNull { it.label == label } ?: FILE
+    }
+}
+
+/** Запись архива. Чтобы изменить её, отправляется новая карточка с большим номером правки. */
+sealed interface Card {
+    val id: String
+    val rev: Int
+
+    /** Когда сделана эта правка. */
+    val at: OffsetDateTime
+
+    /** Поля, которых эта версия приложения не знает. Они переживают любую правку. */
+    val other: Map<String, JsonElement>
+}
+
+/** Материал: фото, видео, звук или другой файл. */
+data class ItemCard(
+    override val id: String,
+    override val rev: Int = 1,
+    override val at: OffsetDateTime,
+    val name: String,
+    val type: ItemType = ItemType.FILE,
+    val mime: String = "application/octet-stream",
+    val size: Long = 0,
+    val parts: Int = 1,
+
+    /** По сколько открытых байтов в каждой части, кроме последней. */
+    val part: Long = PART_SIZE,
+
+    /** Когда снято или создано. */
+    val created: OffsetDateTime,
+
+    /** Номер категории. Пустой, если материал ни в одной не лежит. */
+    val category: String = "",
+    val comment: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val seconds: Double = 0.0,
+
+    /** Отпечаток оригинала с ключом архива: по нему видны повторы, а без ключа он ничего не говорит. */
+    val print: String = "",
+
+    /** Сколько байт занимает миниатюра. */
+    val thumb: Int = 0,
+    override val other: Map<String, JsonElement> = emptyMap(),
+) : Card {
+    companion object {
+        /** Предел, при котором архив работает и без Telegram Premium. */
+        const val PART_SIZE = 1_992_294_400L
+    }
+}
+
+/** Категория внутри группы. */
+data class CategoryCard(
+    override val id: String,
+    override val rev: Int = 1,
+    override val at: OffsetDateTime,
+    val name: String,
+    val order: Int = 0,
+
+    /** Категорию удалили. Её материалы остаются в архиве без категории. */
+    val gone: Boolean = false,
+    override val other: Map<String, JsonElement> = emptyMap(),
+) : Card
+
+/** Запись и чтение карточек как JSON. Имена полей общие с программой для Windows. */
+object CardJson {
+    private val time: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSXXX")
+    private val itemFields = setOf("kind", "id", "rev", "at", "name", "type", "mime", "size", "parts", "part", "created", "category", "comment", "width", "height", "seconds", "print", "thumb")
+    private val categoryFields = setOf("kind", "id", "rev", "at", "name", "order", "gone")
+
+    fun write(card: Card): JsonObject = buildJsonObject {
+        put("kind", if (card is ItemCard) "item" else "category")
+        put("id", card.id)
+        put("rev", card.rev)
+        put("at", time.format(card.at))
+        when (card) {
+            is ItemCard -> {
+                put("name", card.name)
+                put("type", card.type.label)
+                put("mime", card.mime)
+                put("size", card.size)
+                put("parts", card.parts)
+                put("part", card.part)
+                put("created", time.format(card.created))
+                put("category", card.category)
+                put("comment", card.comment)
+                put("width", card.width)
+                put("height", card.height)
+                put("seconds", card.seconds)
+                put("print", card.print)
+                put("thumb", card.thumb)
+            }
+            is CategoryCard -> {
+                put("name", card.name)
+                put("order", card.order)
+                put("gone", card.gone)
+            }
+        }
+        card.other.forEach { (name, value) -> put(name, value) }
+    }
+
+    /** Null, если карточка не такая, какие понимает эта версия. */
+    fun read(json: JsonObject): Card? = try {
+        when (json.text("kind")) {
+            "item" -> ItemCard(
+                id = json.text("id")!!, rev = json.number("rev").toInt(), at = moment(json.text("at")!!), name = json.text("name")!!,
+                type = ItemType.of(json.text("type").orEmpty()), mime = json.text("mime") ?: "application/octet-stream", size = json.number("size"),
+                parts = json.number("parts").toInt().coerceIn(1, 10_000), part = json.number("part").takeIf { it > 0 } ?: ItemCard.PART_SIZE,
+                created = moment(json.text("created")!!), category = json.text("category").orEmpty(), comment = json.text("comment").orEmpty(),
+                width = json.number("width").toInt(), height = json.number("height").toInt(), seconds = (json["seconds"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+                print = json.text("print").orEmpty(), thumb = json.number("thumb").toInt(), other = json.filterKeys { it !in itemFields },
+            )
+            "category" -> CategoryCard(
+                id = json.text("id")!!, rev = json.number("rev").toInt(), at = moment(json.text("at")!!), name = json.text("name")!!,
+                order = json.number("order").toInt(), gone = (json["gone"] as? JsonPrimitive)?.booleanOrNull ?: false, other = json.filterKeys { it !in categoryFields },
+            )
+            else -> null
+        }
+    } catch (_: NullPointerException) {
+        null
+    } catch (_: DateTimeException) {
+        null
+    }
+
+    private fun moment(text: String): OffsetDateTime = OffsetDateTime.parse(text)
+    private fun JsonObject.text(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.number(name: String) = (this[name] as? JsonPrimitive)?.let { it.longOrNull ?: it.intOrNull?.toLong() } ?: 0L
+}
+
+/** Карточка как файл: длина записи, запись, миниатюра и нули до круглого размера, а поверх всего шифр. */
+object CardFile {
+    /** Размер кратен этому числу, чтобы по нему нельзя было отличить короткий комментарий от длинного. */
+    private const val BLOCK = 16 * 1024
+
+    /** Больше карточек не бывает. Предел не даёт подсунуть вместо неё огромный файл. */
+    const val LARGEST = 1 shl 20
+
+    class Opened(val card: Card, val thumb: ByteArray)
+
+    fun pack(card: Card, thumb: ByteArray, name: DocName, key: ByteArray): ByteArray {
+        val json = CardJson.write(if (card is ItemCard) card.copy(thumb = thumb.size) else card).toString().toByteArray()
+        val size = 4 + json.size + thumb.size
+        require(Sealed.sealedLength((size + BLOCK).toLong()) <= LARGEST) { "Карточка слишком большая" }
+        val plain = ByteBuffer.allocate((size + BLOCK - 1) / BLOCK * BLOCK).putInt(json.size).put(json).put(thumb)
+        return Sealed.seal(plain.array(), key, name.bound())
+    }
+
+    /**
+     * Null, если карточка не такая, какие понимает эта версия.
+     * @throws SealBrokenException карточка испорчена или зашифрована другим ключом.
+     */
+    fun unpack(data: ByteArray, name: DocName, key: ByteArray): Opened? {
+        if (data.size > LARGEST) throw SealBrokenException()
+        val plain = ByteBuffer.wrap(Sealed.open(data, key, name.bound()))
+        if (plain.remaining() < 4) return null
+        val length = plain.getInt()
+        if (length < 0 || length > plain.remaining()) return null
+        val json = ByteArray(length).also(plain::get)
+        val card = try {
+            CardJson.read(Json.parseToJsonElement(String(json)) as? JsonObject ?: return null)
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: return null
+        val thumb = if (card is ItemCard && card.thumb in 1..plain.remaining()) ByteArray(card.thumb).also(plain::get) else ByteArray(0)
+        return Opened(card, thumb)
+    }
+}
+
+fun Instant.here(): OffsetDateTime = atZone(ZoneId.systemDefault()).toOffsetDateTime()

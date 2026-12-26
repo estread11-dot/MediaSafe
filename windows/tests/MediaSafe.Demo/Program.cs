@@ -1,0 +1,104 @@
+using System.Windows;
+using MediaSafe.Fakes;
+using MediaSafe.Storage;
+
+namespace MediaSafe.Demo;
+
+/// <summary>
+/// Программа с учебным Telegram вместо настоящего: все экраны можно пройти без аккаунта.
+/// Запуск: <c>MediaSafe.Demo.exe &lt;папка&gt; [--signed] [--speed байт_в_секунду] [--server папка] [--quit]</c>.
+///
+/// В папке появятся <c>data</c> (данные программы) и <c>server</c> (что «лежит в Telegram»). Подходит любой номер,
+/// любой код, кроме 00000, и облачный пароль «1234». Файл <c>offline</c> в этой папке отключает связь. Файл
+/// <c>drop.txt</c> со списком путей действует так, будто эти файлы перетащили в окно. <c>--place x,y,ширина,высота</c>
+/// ставит окно в нужное место. Если дать двум запускам одну папку <c>--server</c>, получатся два устройства одного
+/// пользователя. <c>--real</c> подключает настоящий Telegram, но данные остаются отдельными от установленной программы.
+/// </summary>
+public static class Program
+{
+    [STAThread]
+    public static void Main(string[] args)
+    {
+        var home = Directory.CreateDirectory(Path.GetFullPath(args.FirstOrDefault(arg => !arg.StartsWith('-')) ?? "demo")).FullName;
+        var cloud = new FakeCloud(After(args, "--server") ?? Path.Combine(home, "server"))
+        {
+            CloudPassword = "1234",
+            BytesPerSecond = long.Parse(After(args, "--speed") ?? "6000000"),
+        };
+        if (cloud.Chats.Count == 0) Fill(cloud);
+        if (args.Contains("--signed")) cloud.SignedIn = true;
+
+        FakeTdlib? library = null;
+        Window? shown = null;
+        var keeper = new Timer(_ =>
+        {
+            var dropped = Path.Combine(home, "drop.txt");
+            if (File.Exists(dropped))
+            {
+                var files = File.ReadAllLines(dropped);
+                File.Delete(dropped);
+                shown?.Dispatcher.BeginInvoke(() => ((Ui.AppModel)shown.DataContext).Shell?.Accept(files));
+            }
+            // Окна выбора файлов учебный режим не открывает, вместо них команды: «pick имя», «key путь», «savekey путь пароль».
+            var acts = Path.Combine(home, "act.txt");
+            if (File.Exists(acts))
+            {
+                var lines = File.ReadAllLines(acts);
+                File.Delete(acts);
+                foreach (var line in lines) shown?.Dispatcher.BeginInvoke(() => Act((Ui.AppModel)shown.DataContext, line));
+            }
+            var online = !File.Exists(Path.Combine(home, "offline"));
+            if (online == cloud.Online || library is null) return;
+            cloud.Online = online;
+            library.SetOnline(online);
+        }, null, 300, 300);
+
+        MediaSafe.Program.Start(new Launch
+        {
+            Paths = new AppPaths(Path.Combine(home, "data")),
+            Telegram = () => args.Contains("--real") ? new Telegram.TdLibrary() : library = new FakeTdlib(cloud),
+            HideSecrets = args.Contains("--hide"),
+            Prepare = window =>
+            {
+                shown = window;
+                if (After(args, "--place")?.Split(',').Select(double.Parse).ToArray() is not [var x, var y, var width, var height]) return;
+                (window.WindowStartupLocation, window.ShowActivated) = (WindowStartupLocation.Manual, false);
+                (window.Left, window.Top, window.Width, window.Height) = (x, y, width, height);
+            },
+        }, args.Contains(MediaSafe.Program.QuitFlag));
+        keeper.Dispose();
+    }
+
+    private static void Act(Ui.AppModel model, string line)
+    {
+        var (what, rest) = line.Split(' ', 2) is [var first, var second] ? (first, second) : (line, "");
+        switch (what)
+        {
+            case "pick":
+                foreach (var item in model.Shell!.Rows.SelectMany(row => row is Ui.TileRow tiles ? tiles.Items : row is Ui.ItemModel one ? [one] : []).Where(item => item.Name.StartsWith(rest))) model.Shell.TogglePicked(item);
+                break;
+            case "key":
+                _ = ((Ui.SetupModel)model.Screen!).TakeKeyFile(rest);
+                break;
+            case "savekey":
+                var parts = rest.Split('|');
+                File.WriteAllText(parts[0], ((Engine)typeof(Ui.AppModel).GetField("engine", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(model)!).Keys.Export(parts[1]));
+                break;
+        }
+    }
+
+    /// <summary>Группы, в которых «пользователь уже состоит».</summary>
+    private static void Fill(FakeCloud cloud)
+    {
+        lock (cloud.Gate)
+        {
+            cloud.AddChat("Мои материалы");
+            cloud.AddChat("Семейный архив").Members = 4;
+            cloud.AddChat("Рабочий канал", channel: true);
+            cloud.AddChat("Лесные звери").Address = "lesnye_zveri";
+            cloud.Save();
+        }
+    }
+
+    private static string? After(string[] args, string name) => Array.IndexOf(args, name) is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+}

@@ -1,0 +1,50 @@
+<UserControl x:Class="MediaSafe.Ui.PickerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:MediaSafe.Ui">
+    <StackPanel>
+        <DockPanel>
+            <Button DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Content="Создать" Command="{Binding CreateCommand}" IsEnabled="{Binding IsFree}" Margin="10,0,0,0" VerticalAlignment="Bottom" />
+            <TextBox ui:Look.Label="Новая закрытая группа" ui:Look.Hint="Например, Мой архив" MaxLength="128" Text="{Binding NewTitle, UpdateSourceTrigger=PropertyChanged}">
+                <TextBox.InputBindings>
+                    <KeyBinding Key="Enter" Command="{Binding CreateCommand}" />
+                </TextBox.InputBindings>
+            </TextBox>
+        </DockPanel>
+        <CheckBox Style="{StaticResource Tick}" IsChecked="{Binding AsChannel}" Margin="0,12,0,0" AutomationProperties.Name="Создать канал вместо группы">
+            <TextBlock Style="{StaticResource Body}" Text="Создать канал вместо группы" />
+        </CheckBox>
+        <TextBlock Style="{StaticResource Small}" Margin="0,10,0,0" Text="В ней будете только вы. Название увидит Telegram, поэтому не пишите в нём ничего личного." />
+
+        <TextBlock Text="Или выберите готовую" FontWeight="SemiBold" Foreground="{DynamicResource Link}" Margin="0,24,0,10" />
+        <TextBox Style="{StaticResource SearchBox}" AutomationProperties.Name="Найти группу" ui:Look.Hint="Поиск" Text="{Binding Search, UpdateSourceTrigger=PropertyChanged, Delay=150}" />
+        <ProgressBar IsIndeterminate="True" Margin="0,12,0,6" Visibility="{Binding IsLoading, Converter={StaticResource Visible}}" />
+        <TextBlock Style="{StaticResource Quiet}" Margin="0,14,0,6" Text="{Binding Empty}" Visibility="{Binding Empty, Converter={StaticResource Visible}}" />
+        <ListBox x:Name="RowsList" Style="{StaticResource PlainList}" ItemsSource="{Binding Rows}" MaxHeight="240" Margin="-12,8,-12,0">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <Button Style="{StaticResource RowButton}" Height="58" Padding="12,0" IsEnabled="{Binding DataContext.IsFree, ElementName=RowsList}"
+                            Command="{Binding DataContext.PickCommand, ElementName=RowsList}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Title}">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Left" Width="44" Height="44" Margin="0,0,12,0">
+                                <Ellipse Fill="{Binding Circle}" />
+                                <TextBlock Text="{Binding Initial}" Foreground="White" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Ellipse>
+                                    <Ellipse.Fill>
+                                        <ImageBrush ImageSource="{Binding Photo}" Stretch="UniformToFill" />
+                                    </Ellipse.Fill>
+                                </Ellipse>
+                            </Grid>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Style="{StaticResource Name}" Text="{Binding Title}" />
+                                <TextBlock Style="{StaticResource OneLine}" Text="{Binding About}" Margin="0,1,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Button>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock Style="{StaticResource Body}" Foreground="{DynamicResource RedText}" Margin="0,14,0,0" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+        <ProgressBar IsIndeterminate="True" Margin="0,14,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" />
+    </StackPanel>
+</UserControl>

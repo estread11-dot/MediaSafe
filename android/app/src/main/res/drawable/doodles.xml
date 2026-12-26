@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Собственный узор: лиса, сердечко, солнце, листик, звезда и ключик. Плитка 300 на 300. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="300dp"
+    android:height="300dp"
+    android:viewportWidth="300"
+    android:viewportHeight="300">
+    <group
+        android:pivotX="48"
+        android:pivotY="42"
+        android:rotation="-18">
+        <path
+            android:pathData="M34,50 a11,11 0 1 1 0.1,0 z M34,43 a4,4 0 1 1 0.1,0 z M45,40 h27 v9 M63,40 v7"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.7" />
+    </group>
+    <group
+        android:pivotX="138"
+        android:pivotY="50"
+        android:rotation="14">
+        <path
+            android:pathData="M128,56 c6,-7 14,-7 20,0 c5,6 1,13 -5,12 c-4,-1 -6,-1 -10,0 c-6,1 -10,-6 -5,-12 z M124,46 a4,5 0 1 1 0.1,0 z M133,38 a4,5 0 1 1 0.1,0 z M144,38 a4,5 0 1 1 0.1,0 z M153,46 a4,5 0 1 1 0.1,0 z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.7" />
+    </group>
+    <group
+        android:pivotX="229"
+        android:pivotY="45"
+        android:rotation="8">
+        <path
+            android:pathData="M214,30 h30 a6,6 0 0 1 6,6 v18 a6,6 0 0 1 -6,6 h-30 a6,6 0 0 1 -6,-6 v-18 a6,6 0 0 1 6,-6 z M225,38 l11,7 l-11,7 z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.7" />
+    </group>
+    <path
+        android:pathData="M92,104 l4.6,9.4 l10.4,1.5 l-7.5,7.3 l1.8,10.3 l-9.3,-4.9 l-9.3,4.9 l1.8,-10.3 l-7.5,-7.3 l10.4,-1.5 z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <group
+        android:pivotX="185"
+        android:pivotY="117"
+        android:rotation="-12">
+        <path
+            android:pathData="M168,100 h34 a5,5 0 0 1 5,5 v24 a5,5 0 0 1 -5,5 h-34 a5,5 0 0 1 -5,-5 v-24 a5,5 0 0 1 5,-5 z M163,128 l12,-11 l9,8 l7,-6 l16,13 M194,107 a3.4,3.4 0 1 1 0.1,0 z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.7" />
+    </group>
+    <path
+        android:pathData="M250,122 a9,9 0 0 1 2,-17.8 a13,13 0 0 1 24.6,3 a7.6,7.6 0 0 1 0.4,14.8 z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <path
+        android:pathData="M26,136 c0,-14 10,-24 28,-24 c1,18 -8,30 -22,30 c-3,0 -6,-2 -6,-6 z M22,148 c6,-12 14,-20 24,-27"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <path
+        android:pathData="M118,180 v-24 l18,-5 v24 M118,180 a6,5 0 1 1 -0.1,-0.4 M136,175 a6,5 0 1 1 -0.1,-0.4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <group
+        android:pivotX="240"
+        android:pivotY="184"
+        android:rotation="10">
+        <path
+            android:pathData="M222,172 h7 l4,-6 h14 l4,6 h7 a5,5 0 0 1 5,5 v19 a5,5 0 0 1 -5,5 h-36 a5,5 0 0 1 -5,-5 v-19 a5,5 0 0 1 5,-5 z M240,178 a8,8 0 1 1 -0.1,0 z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.7" />
+    </group>
+    <path
+        android:pathData="M28,190 l12,9 h16 l12,-9 l-2,22 c-1,9 -10,15 -18,20 c-8,-5 -17,-11 -18,-20 z M41,212 h0.1 M55,212 h0.1 M45,221 l3,2.4 l3,-2.4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <group
+        android:pivotX="172"
+        android:pivotY="225"
+        android:rotation="-8">
+        <path
+            android:pathData="M156,216 h32 a4,4 0 0 1 4,4 v20 a4,4 0 0 1 -4,4 h-32 a4,4 0 0 1 -4,-4 v-20 a4,4 0 0 1 4,-4 z M162,216 v-7 a10,10 0 0 1 20,0 v7 M172,227 v6"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.7" />
+    </group>
+    <path
+        android:pathData="M104,262 c-14,-9 -14,-22 -5,-22 c4,0 5,4 5,5 c0,-1 1,-5 5,-5 c9,0 9,13 -5,22 z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <path
+        android:pathData="M240,236 l12,17 h-6 l10,14 h-32 l10,-14 h-6 z M240,267 v8"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <path
+        android:pathData="M44,268 a8,8 0 1 1 0.1,0 z M44,248 v-5 M44,280 v-5 M60,262 h5 M23,262 h5 M55.5,250.5 l3.4,-3.4 M29,277 l3.4,-3.4 M55.5,273.5 l3.4,3.4 M29,247 l3.4,3.4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <path
+        android:pathData="M92,30 h0.1 M184,60 h0.1 M280,58 h0.1 M128,98 h0.1 M228,142 h0.1 M78,170 h0.1 M188,166 h0.1 M284,206 h0.1 M98,212 h0.1 M150,276 h0.1 M284,284 h0.1 M8,88 h0.1 M8,238 h0.1"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+</vector>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MediaSafe" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/launch</item>
+    </style>
+    <color name="launch">#BFE1F3</color>
+    <color name="sky">#41B9F5</color>
+</resources>

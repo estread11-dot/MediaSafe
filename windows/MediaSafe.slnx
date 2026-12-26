@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/MediaSafe/MediaSafe.csproj" />
+  <Project Path="tests/MediaSafe.Tests/MediaSafe.Tests.csproj" />
+  <Project Path="tests/MediaSafe.Demo/MediaSafe.Demo.csproj" />
+</Solution>

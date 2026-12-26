@@ -1,0 +1,98 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace MediaSafe.Storage;
+
+public enum ThemeChoice
+{
+    Light,
+    Dark,
+
+    /// <summary>Как в самой Windows.</summary>
+    System,
+}
+
+public enum SortBy { Date, Name, Type, Size }
+
+/// <summary>
+/// Настройки, в которых нет ничего секретного. Группы, названия и ключи сюда не попадают.
+///
+/// Свойства здесь и в других записях, которые читаются из JSON, нарочно объявлены с set: со словом init вместо
+/// недостающего в файле значения подставился бы ноль, а не то, что написано здесь.
+/// </summary>
+public sealed record Options
+{
+    public const long SmallestCache = 200L << 20;
+
+    public ThemeChoice Theme { get; set; }
+
+    /// <summary>Сколько места разрешено занимать под копии из Telegram.</summary>
+    public long CacheLimit { get; set; } = 5L << 30;
+
+    /// <summary>Через сколько минут без дела запирать архив. Ноль — не запирать.</summary>
+    public int LockAfterMinutes { get; set; } = 15;
+
+    public bool ShowAsList { get; set; }
+    public SortBy Sort { get; set; }
+    public bool SortBackwards { get; set; }
+
+    /// <summary>Громкость плеера, от нуля до единицы.</summary>
+    public double Volume { get; set; } = 0.8;
+
+    /// <summary>Пользователь подтвердил, что сохранил ключ восстановления в надёжном месте.</summary>
+    public bool KeySaved { get; set; }
+
+    /// <summary>Окно не попадает на снимки экрана и к тем, кому показывают экран.</summary>
+    public bool HideOnShots { get; set; }
+
+    /// <summary>Архив целиком сверяли с группой в последний раз.</summary>
+    public DateTimeOffset CheckedAt { get; set; }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(Options), TypeInfoPropertyName = "Saved")]
+internal sealed partial class OptionsJson : JsonSerializerContext;
+
+public sealed class OptionsStore
+{
+    private readonly string path;
+    private readonly Lock gate = new();
+    private readonly Live<Options> state;
+
+    public OptionsStore(string path)
+    {
+        this.path = path;
+        state = new Live<Options>(Read());
+    }
+
+    public Options Current => state.Value;
+
+    public event Action<Options>? Changed
+    {
+        add => state.Changed += value;
+        remove => state.Changed -= value;
+    }
+
+    public void Update(Func<Options, Options> change)
+    {
+        lock (gate)
+        {
+            var next = change(state.Value);
+            if (next == state.Value) return;
+            SafeFile.Write(path, JsonSerializer.SerializeToUtf8Bytes(next, OptionsJson.Default.Saved));
+            state.Value = next;
+        }
+    }
+
+    private Options Read()
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(File.ReadAllBytes(path), OptionsJson.Default.Saved) ?? new Options();
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return new Options();
+        }
+    }
+}

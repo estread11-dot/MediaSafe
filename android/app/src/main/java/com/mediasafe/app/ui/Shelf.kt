@@ -1,0 +1,94 @@
+package com.mediasafe.app.ui
+
+import com.mediasafe.app.R
+import com.mediasafe.app.storage.Options
+import com.mediasafe.app.storage.SortBy
+import com.mediasafe.app.vault.Archive
+import com.mediasafe.app.vault.Held
+import com.mediasafe.app.vault.ItemCard
+import com.mediasafe.app.vault.ItemType
+import java.time.LocalDate
+
+/** Материал на экране. */
+data class Tile(val chatId: Long, val held: Held<ItemCard>, val category: String) {
+    val item: ItemCard get() = held.card
+    val key: String get() = "$chatId/${item.id}"
+
+    /** Комментарий говорит больше, чем имя файла. */
+    val caption: String get() = item.comment.ifEmpty { item.name }.replace('\n', ' ')
+}
+
+/** Ряд на экране: заголовок или материал. */
+sealed interface ShelfRow {
+    data class Heading(val text: String) : ShelfRow
+    data class Item(val tile: Tile) : ShelfRow
+}
+
+val ItemType.icon get() = when (this) {
+    ItemType.PHOTO -> R.drawable.ic_photo
+    ItemType.VIDEO -> R.drawable.ic_video
+    ItemType.AUDIO -> R.drawable.ic_audio
+    ItemType.FILE -> R.drawable.ic_file
+}
+
+val ItemType.title get() = when (this) {
+    ItemType.PHOTO -> "Фото"
+    ItemType.VIDEO -> "Видео"
+    ItemType.AUDIO -> "Звук"
+    ItemType.FILE -> "Файл"
+}
+
+object Shelves {
+    /**
+     * Материалы одного архива или, если что-то ищут, всех сразу.
+     *
+     * @param category номер категории, пустая строка — без категории, null — все.
+     */
+    fun lay(archives: List<Archive>, chatId: Long?, category: String?, search: String, options: Options, today: LocalDate = LocalDate.now()): List<ShelfRow> {
+        val words = Words.plain(search).split(' ').filter { it.isNotEmpty() }
+        val found = archives.filter { chatId == null || it.chatId == chatId }.flatMap { archive ->
+            archive.items.values.mapNotNull { held ->
+                val own = archive.categoryOf(held.card)
+                if (category != null && own != category) return@mapNotNull null
+                val name = archive.categories[own]?.card?.name.orEmpty()
+                val fits = words.isEmpty() || Words.plain("${held.card.name}\n${held.card.comment}\n$name\n${held.card.type.title}\n${Words.spoken(held.card.created, today)}").let { text -> words.all { it in text } }
+                if (fits) Tile(archive.chatId, held, name) else null
+            }
+        }
+        val order: Comparator<Tile> = when (options.sort) {
+            SortBy.DATE -> compareByDescending { it.item.created.toInstant() }
+            SortBy.NAME -> Comparator { a, b -> naturally(a.item.name, b.item.name) }
+            SortBy.TYPE -> compareBy<Tile> { it.item.type }.thenByDescending { it.item.created.toInstant() }
+            SortBy.SIZE -> compareByDescending { it.item.size }
+        }
+        val sorted = found.sortedWith(order.thenBy { it.item.id }).let { if (options.sortBackwards) it.reversed() else it }
+        val rows = ArrayList<ShelfRow>(sorted.size + 12)
+        var group = ""
+        for (tile in sorted) {
+            val text = when (options.sort) {
+                SortBy.DATE -> Words.month(tile.item.created, today)
+                SortBy.TYPE -> tile.item.type.title
+                else -> ""
+            }
+            if (text != group) rows += ShelfRow.Heading(text)
+            group = text
+            rows += ShelfRow.Item(tile)
+        }
+        return rows
+    }
+
+    /** «Лиса 9» раньше «Лиса 10»: числа сравниваются как числа. */
+    fun naturally(first: String, second: String): Int {
+        val a = parts(first)
+        val b = parts(second)
+        for (i in 0 until minOf(a.size, b.size)) {
+            val (left, right) = a[i] to b[i]
+            val order = if (left[0].isDigit() && right[0].isDigit()) left.toBigInteger().compareTo(right.toBigInteger()) else left.compareTo(right)
+            if (order != 0) return order
+        }
+        return a.size - b.size
+    }
+
+    private val chunk = Regex("\\d+|\\D+")
+    private fun parts(text: String) = chunk.findAll(Words.plain(text)).map { it.value }.toList()
+}

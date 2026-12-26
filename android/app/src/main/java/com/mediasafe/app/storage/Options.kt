@@ -1,0 +1,70 @@
+package com.mediasafe.app.storage
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.IOException
+
+enum class Theme { LIGHT, DARK, SYSTEM }
+
+enum class SortBy { DATE, NAME, TYPE, SIZE }
+
+/** Настройки, в которых нет ничего секретного. Группы, названия и ключи сюда не попадают. */
+@Serializable
+data class Options(
+    val theme: Theme = Theme.LIGHT,
+
+    /** Сколько места разрешено занимать под копии из Telegram. */
+    val cacheLimit: Long = 1L shl 30,
+
+    /** Через сколько минут после ухода из приложения запирать архив. Ноль — сразу. */
+    val lockAfterMinutes: Int = 1,
+
+    val showAsList: Boolean = false,
+    val sort: SortBy = SortBy.DATE,
+    val sortBackwards: Boolean = false,
+
+    /** Запрещать снимки экрана. */
+    val hideOnShots: Boolean = true,
+
+    /** Пользователь подтвердил, что сохранил ключ восстановления в надёжном месте. */
+    val keySaved: Boolean = false,
+
+    /** Случайный номер категории, в которую снимали в прошлый раз. Её название есть только в зашифрованном каталоге. */
+    val lastCategory: String = "",
+
+    /** Архив целиком сверяли с группой в последний раз, секунды с 1970 года. */
+    val checkedAt: Long = 0,
+)
+
+class OptionsStore(private val file: File) {
+    private val _state = MutableStateFlow(load())
+    val state: StateFlow<Options> = _state.asStateFlow()
+
+    @Synchronized
+    fun update(change: (Options) -> Options) {
+        val next = change(_state.value)
+        if (next == _state.value) return
+        _state.value = next
+        try {
+            SafeFile.write(file, Json.encodeToString(next).toByteArray())
+        } catch (e: IOException) {
+            ErrorLog.write("Настройки", e)
+        }
+    }
+
+    private fun load(): Options = SafeFile.read(file)?.let {
+        try {
+            Lenient.decodeFromString<Options>(String(it))
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    } ?: Options()
+
+    private companion object {
+        val Lenient = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+    }
+}

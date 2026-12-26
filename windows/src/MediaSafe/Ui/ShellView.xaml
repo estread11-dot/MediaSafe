@@ -1,0 +1,486 @@
+<UserControl x:Class="MediaSafe.Ui.ShellView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:MediaSafe.Ui"
+             xmlns:storage="clr-namespace:MediaSafe.Storage"
+             x:Name="Self" Background="{DynamicResource Back}">
+    <UserControl.Resources>
+        <!-- Меню материала -->
+        <ContextMenu x:Key="ItemMenu" DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}">
+            <MenuItem Header="Выбрать" ui:Look.Glyph="&#xE73A;" Click="OnPick" />
+            <MenuItem Header="Сведения и правка" ui:Look.Glyph="&#xE70F;" Click="OnEdit" />
+            <MenuItem Header="Переместить в категорию" ui:Look.Glyph="&#xE8DE;" Click="OnMove" />
+            <MenuItem Header="Сохранить обычную копию" ui:Look.Glyph="&#xE896;" Click="OnSave" />
+            <MenuItem Header="Удалить из Telegram" ui:Look.Glyph="&#xE74D;" Click="OnDelete" />
+        </ContextMenu>
+
+        <!-- Кружок отправки поверх плитки -->
+        <DataTemplate x:Key="ItemMark">
+            <Grid x:Name="All" Width="40" Height="40" ToolTip="{Binding Mark}">
+                <Ellipse x:Name="Round" Fill="#99000000" />
+                <TextBlock x:Name="Sign" Style="{StaticResource Glyph}" Text="&#xE823;" FontSize="17" Foreground="White" />
+                <ui:Ring x:Name="Ring" Margin="3.5" Fraction="{Binding Fraction}" Visibility="Collapsed" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding State}" Value="Stored">
+                    <Setter TargetName="All" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Sending">
+                    <Setter TargetName="Sign" Property="Text" Value="&#xE898;" />
+                    <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Refused">
+                    <Setter TargetName="Sign" Property="Text" Value="&#xE783;" />
+                    <Setter TargetName="Round" Property="Fill" Value="{DynamicResource Red}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Missing">
+                    <Setter TargetName="Sign" Property="Text" Value="&#xE753;" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- Галочка выбора -->
+        <Style x:Key="PickMark" TargetType="Button">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="AutomationProperties.Name" Value="Выбрать" />
+            <Setter Property="Command" Value="{Binding DataContext.TogglePickedCommand, ElementName=Self}" />
+            <Setter Property="CommandParameter" Value="{Binding}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <Ellipse x:Name="Round" Width="22" Height="22" Fill="#59000000" Stroke="White" StrokeThickness="1.6" />
+                            <TextBlock x:Name="Tick" Style="{StaticResource Glyph}" Text="&#xE73E;" FontSize="12" Foreground="White" Visibility="Hidden" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsPicked}" Value="True">
+                                <Setter TargetName="Round" Property="Fill" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Tick" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Плитка -->
+        <DataTemplate x:Key="Tile">
+            <Button x:Name="Whole" Margin="5,4" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" Tag="{Binding}" ContextMenu="{StaticResource ItemMenu}" ToolTip="{Binding Hint}" ToolTipService.InitialShowDelay="700"
+                    Command="{Binding DataContext.OpenItemCommand, ElementName=Self}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}" PreviewMouseLeftButtonDown="OnItemDown">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <StackPanel Background="Transparent">
+                            <Grid Height="{Binding DataContext.PictureHeight, RelativeSource={RelativeSource AncestorType=ItemsControl}}">
+                                <ui:Thumb x:Name="Picture" Item="{Binding}" Back="{DynamicResource TileBack}" />
+                                <!-- Нечего показать: крупный значок вида -->
+                                <StackPanel x:Name="Plain" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False">
+                                    <Grid x:Name="Kind" Width="52" Height="52">
+                                        <Ellipse Fill="{DynamicResource Accent}" />
+                                        <TextBlock Style="{StaticResource Glyph}" Text="{Binding Glyph}" FontSize="22" Foreground="White" />
+                                    </Grid>
+                                    <TextBlock Style="{StaticResource Small}" Text="{Binding Size}" TextAlignment="Center" Margin="0,8,0,0" />
+                                </StackPanel>
+                                <Border x:Name="Shade" CornerRadius="8" Background="#14000000" Visibility="Collapsed" IsHitTestVisible="False" />
+                                <Border x:Name="Chosen" CornerRadius="8" BorderThickness="3" BorderBrush="{DynamicResource Accent}" Visibility="Collapsed" IsHitTestVisible="False" />
+                                <Border x:Name="Time" CornerRadius="9" Background="#80000000" Padding="7,2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="7">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock x:Name="Play" Style="{StaticResource Glyph}" Text="&#xE768;" FontSize="9" Foreground="White" Margin="0,0,5,0" />
+                                        <TextBlock Text="{Binding Length}" Foreground="White" FontSize="12" />
+                                    </StackPanel>
+                                </Border>
+                                <ContentPresenter ContentTemplate="{StaticResource ItemMark}" Content="{Binding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Button x:Name="Pick" Style="{StaticResource PickMark}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="3" Visibility="Hidden" />
+                            </Grid>
+                            <TextBlock x:Name="Words" Text="{Binding Caption}" FontSize="13" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis" Margin="3,6,3,5" />
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding HasThumb}" Value="False">
+                                <Setter TargetName="Plain" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsWaiting}" Value="True">
+                                <Setter TargetName="Kind" Property="Visibility" Value="Hidden" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Length}" Value="">
+                                <Setter TargetName="Time" Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Card.Type}" Value="Audio">
+                                <Setter TargetName="Play" Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shade" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Pick" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding DataContext.IsPicking, ElementName=Self}" Value="True">
+                                <Setter TargetName="Pick" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsPicked}" Value="True">
+                                <Setter TargetName="Chosen" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Words" Property="Foreground" Value="{DynamicResource Link}" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type ui:TileRow}">
+            <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource Tile}" Focusable="False" Margin="13,0,13,0">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <UniformGrid Rows="1" Columns="{Binding Columns}" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type ui:HeadingRow}">
+            <TextBlock Style="{StaticResource Body}" FontWeight="SemiBold" Foreground="{DynamicResource Link}" Text="{Binding Text}" Margin="20,14,20,6" />
+        </DataTemplate>
+
+        <!-- Строка списка -->
+        <DataTemplate DataType="{x:Type ui:ItemModel}">
+            <Button Tag="{Binding}" ContextMenu="{StaticResource ItemMenu}" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" ToolTip="{Binding Hint}" ToolTipService.InitialShowDelay="700"
+                    Command="{Binding DataContext.OpenItemCommand, ElementName=Self}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}" PreviewMouseLeftButtonDown="OnItemDown">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Row" Background="Transparent" Padding="18,6,18,6">
+                            <DockPanel>
+                                <Grid DockPanel.Dock="Left" Width="52" Height="52" Margin="0,0,14,0">
+                                    <ui:Thumb Item="{Binding}" Back="{DynamicResource TileBack}" />
+                                    <TextBlock x:Name="Kind" Style="{StaticResource Glyph}" Text="{Binding Glyph}" FontSize="20" Foreground="{DynamicResource Accent}" Visibility="Collapsed" />
+                                    <ContentPresenter ContentTemplate="{StaticResource ItemMark}" Content="{Binding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                                <Button DockPanel.Dock="Right" x:Name="Pick" Style="{StaticResource PickMark}" Visibility="Hidden" Margin="10,0,0,0" />
+                                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" MinWidth="86" Margin="14,0,0,0">
+                                    <TextBlock Style="{StaticResource OneLine}" Text="{Binding Date}" TextAlignment="Right" />
+                                    <TextBlock Style="{StaticResource OneLine}" Text="{Binding Length}" TextAlignment="Right" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock x:Name="Title" Style="{StaticResource Name}" Text="{Binding Name}" />
+                                    <TextBlock x:Name="Note" Style="{StaticResource OneLine}" Foreground="{DynamicResource Ink}" Text="{Binding Comment}" Margin="0,1,0,0" />
+                                    <TextBlock Style="{StaticResource OneLine}" Text="{Binding About}" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding HasThumb}" Value="False">
+                                <Setter TargetName="Kind" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Comment}" Value="">
+                                <Setter TargetName="Note" Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Over}" />
+                                <Setter TargetName="Pick" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding DataContext.IsPicking, ElementName=Self}" Value="True">
+                                <Setter TargetName="Pick" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsPicked}" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Over}" />
+                                <Setter TargetName="Title" Property="Foreground" Value="{DynamicResource Link}" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </DataTemplate>
+
+        <Style x:Key="Badge" TargetType="Border">
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="MinWidth" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="Padding" Value="6,0" />
+            <Setter Property="Background" Value="{DynamicResource Accent}" />
+        </Style>
+
+        <!-- Группа -->
+        <DataTemplate DataType="{x:Type ui:ArchiveRow}">
+            <Border x:Name="Row" Height="62" Padding="10,0,6,0" Background="Transparent" Cursor="Hand" AutomationProperties.Name="{Binding Title}">
+                <Border.ContextMenu>
+                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                        <MenuItem Header="Новая категория" ui:Look.Glyph="&#xE710;" Click="OnAddCategory" />
+                        <MenuItem Header="Убрать из программы" ui:Look.Glyph="&#xE711;" Click="OnRemoveGroup" />
+                    </ContextMenu>
+                </Border.ContextMenu>
+                <DockPanel>
+                    <Grid DockPanel.Dock="Left" Width="46" Height="46" Margin="0,0,12,0">
+                        <Ellipse Fill="{Binding Circle}" />
+                        <TextBlock Text="{Binding Initial}" Foreground="White" FontSize="19" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <Button DockPanel.Dock="Right" x:Name="Arrow" Style="{StaticResource IconButton}" Width="32" Height="32" ui:Look.Radius="16" ui:Look.GlyphSize="11" ui:Look.Glyph="&#xE70D;" Focusable="False"
+                            Command="{Binding DataContext.ToggleExpandedCommand, ElementName=Self}" CommandParameter="{Binding}" AutomationProperties.Name="Показать категории" />
+                    <Border DockPanel.Dock="Right" x:Name="Count" Style="{StaticResource Badge}" Margin="6,0,2,0" VerticalAlignment="Center" ToolTip="Ждут отправки">
+                        <TextBlock x:Name="CountText" Text="{Binding Badge}" Foreground="White" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="Title" Style="{StaticResource Name}" Text="{Binding Title}" />
+                        <TextBlock x:Name="Note" Style="{StaticResource OneLine}" Text="{Binding About}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Badge}" Value="">
+                    <Setter TargetName="Count" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                    <Setter TargetName="Arrow" Property="ui:Look.Glyph" Value="&#xE70E;" />
+                    <Setter TargetName="Arrow" Property="AutomationProperties.Name" Value="Скрыть категории" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsTrouble}" Value="True">
+                    <Setter TargetName="Note" Property="Foreground" Value="{DynamicResource RedText}" />
+                </DataTrigger>
+                <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource Over}" />
+                </Trigger>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource Active}" />
+                    <Setter TargetName="Title" Property="Foreground" Value="White" />
+                    <Setter TargetName="Note" Property="Foreground" Value="{DynamicResource ActiveSub}" />
+                    <Setter TargetName="Arrow" Property="Foreground" Value="White" />
+                    <Setter TargetName="Arrow" Property="ui:Look.Hover" Value="#29FFFFFF" />
+                    <Setter TargetName="Count" Property="Background" Value="White" />
+                    <Setter TargetName="CountText" Property="Foreground" Value="{DynamicResource Active}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- Категория -->
+        <DataTemplate DataType="{x:Type ui:CategoryRow}">
+            <Border x:Name="Row" Height="40" Padding="30,0,14,0" Background="Transparent" Cursor="Hand" AutomationProperties.Name="{Binding Title}">
+                <Border.ContextMenu>
+                    <ContextMenu x:Name="Menu" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                        <MenuItem Header="Переименовать" ui:Look.Glyph="&#xE70F;" Click="OnRenameCategory" IsEnabled="{Binding IsReal}" />
+                        <MenuItem Header="Убрать категорию" ui:Look.Glyph="&#xE74D;" Click="OnRemoveCategory" IsEnabled="{Binding IsReal}" />
+                    </ContextMenu>
+                </Border.ContextMenu>
+                <DockPanel>
+                    <Path DockPanel.Dock="Left" Width="22" Height="22" Margin="0,0,14,0" VerticalAlignment="Center" Data="M15,3 C22.2,3 27.5,8 27.5,14.4 C27.5,20.8 22.2,25.8 15,25.8 C13.2,25.8 11.6,25.5 10.1,25 C8.6,26.3 6.3,27.4 3.9,27.5 C5.2,26 5.9,24 5.9,22.4 C3.8,20.4 2.5,17.6 2.5,14.4 C2.5,8 7.8,3 15,3 Z" Fill="{Binding Circle}" Stretch="Uniform" />
+                    <TextBlock DockPanel.Dock="Right" x:Name="Count" Style="{StaticResource OneLine}" Text="{Binding Count}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                    <TextBlock x:Name="Title" Style="{StaticResource Name}" FontWeight="Normal" Text="{Binding Title}" VerticalAlignment="Center" />
+                </DockPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource Over}" />
+                </Trigger>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource Active}" />
+                    <Setter TargetName="Title" Property="Foreground" Value="White" />
+                    <Setter TargetName="Count" Property="Foreground" Value="{DynamicResource ActiveSub}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type ui:NewCategoryRow}">
+            <Button Style="{StaticResource RowButton}" Height="38" Padding="30,0,14,0" ui:Look.Glyph="&#xE710;" Foreground="{DynamicResource Link}" Content="{Binding Title}" Command="{Binding DataContext.AddCategoryCommand, ElementName=Self}" CommandParameter="{Binding}" />
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="318" MinWidth="240" MaxWidth="480" />
+            <ColumnDefinition Width="*" MinWidth="420" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Группы и категории -->
+        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
+            <Grid>
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Height="54" Margin="8,0,12,0">
+                        <Button DockPanel.Dock="Left" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE700;" ui:Look.GlyphSize="19" Command="{Binding ToggleDrawerCommand}" Margin="0,0,8,0" AutomationProperties.Name="Меню" ToolTip="Меню" />
+                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE72E;" Command="{Binding LockCommand}" Margin="6,0,-6,0" AutomationProperties.Name="Запереть архив" ToolTip="Запереть архив" />
+                        <TextBox x:Name="SearchField" Style="{StaticResource SearchBox}" ui:Look.Hint="Поиск" Text="{Binding Search, UpdateSourceTrigger=PropertyChanged, Delay=150}" ToolTip="По названию, комментарию, категории и дате: «лиса», «декабрь 2026», «26.12.2026»" ToolTipService.InitialShowDelay="900" />
+                    </DockPanel>
+                    <Border DockPanel.Dock="Bottom" Background="{DynamicResource WarnSoft}" Visibility="{Binding NeedsKeySaved, Converter={StaticResource Visible}}">
+                        <DockPanel Margin="16,10,10,10">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Height="32" Padding="10,0" Content="Сохранить" Command="{Binding SaveKeyCommand}" ui:Look.Hover="#1F000000" ui:Look.Pressed="#33000000" />
+                            <TextBlock Style="{StaticResource Small}" Foreground="{DynamicResource WarnText}" Text="Ключ восстановления ещё не сохранён" VerticalAlignment="Center" />
+                        </DockPanel>
+                    </Border>
+                    <Button DockPanel.Dock="Bottom" Style="{StaticResource RowButton}" Height="48" Padding="20,0" ui:Look.Glyph="&#xE902;" Foreground="{DynamicResource Link}" Content="Добавить группу или канал" Command="{Binding AddGroupCommand}" />
+                    <ListBox x:Name="PlaceList" Style="{StaticResource PlainList}" ItemsSource="{Binding Places}" SelectedItem="{Binding Place}" AllowDrop="True" DragOver="OnPlaceDragOver" Drop="OnPlaceDrop" />
+                </DockPanel>
+                <Border VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="10,10,10,58" CornerRadius="16" Background="{DynamicResource Back}" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="12,6,14,6" Visibility="{Binding Status.Connection, Converter={StaticResource Visible}}">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,9,0">
+                            <Ellipse Fill="{DynamicResource Accent}" />
+                            <ui:Ring Margin="2.5" IsUnknown="True" />
+                        </Grid>
+                        <TextBlock Style="{StaticResource Small}" Text="{Binding Status.Connection}" VerticalAlignment="Center" />
+                    </DockPanel>
+                </Border>
+            </Grid>
+        </Border>
+        <GridSplitter Width="6" HorizontalAlignment="Right" Background="Transparent" ResizeBehavior="CurrentAndNext" Margin="0,0,-3,0" Panel.ZIndex="2" Focusable="False" />
+
+        <!-- Материалы -->
+        <DockPanel Grid.Column="1">
+            <!-- Что программа делает: на месте музыкального проигрывателя -->
+            <Border DockPanel.Dock="Top" Background="{DynamicResource Back}" Visibility="{Binding Status.IsShown, Converter={StaticResource Visible}}">
+                <DockPanel>
+                    <ProgressBar DockPanel.Dock="Bottom" Height="2" Value="{Binding Status.Percent, Mode=OneWay}" />
+                    <Button DockPanel.Dock="Right" Command="{Binding Status.ActCommand}" Margin="0,0,8,0">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource FlatButton}">
+                                <Setter Property="Height" Value="32" />
+                                <Setter Property="Content" Value="Отменить" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Status.Action}" Value="None">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Status.Action}" Value="Retry">
+                                        <Setter Property="Content" Value="Попробовать снова" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="18,9,16,9" FontSize="14">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Status.IsTrouble}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource RedText}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                        <Run Text="{Binding Status.Title, Mode=OneWay}" FontWeight="SemiBold" /><Run Text="  " /><Run Text="{Binding Status.Text, Mode=OneWay}" Foreground="{DynamicResource Sub}" />
+                    </TextBlock>
+                </DockPanel>
+            </Border>
+
+            <!-- Шапка -->
+            <Border DockPanel.Dock="Top" Height="54" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Background="{DynamicResource Back}">
+                <Grid>
+                    <DockPanel Visibility="{Binding IsPicking, Converter={StaticResource Hidden}}">
+                        <Button DockPanel.Dock="Right" x:Name="SortButton" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE8CB;" Margin="0,0,10,0" Click="OnMenu" AutomationProperties.Name="Порядок" ToolTip="Порядок">
+                            <Button.ContextMenu>
+                                <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                    <MenuItem Header="По дате" ui:Look.Glyph="&#xE787;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Date}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Date}}" />
+                                    <MenuItem Header="По названию" ui:Look.Glyph="&#xE8D2;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Name}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Name}}" />
+                                    <MenuItem Header="По типу" ui:Look.Glyph="&#xE8FD;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Type}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Type}}" />
+                                    <MenuItem Header="По размеру" ui:Look.Glyph="&#xE9D9;" Command="{Binding SortAsCommand}" CommandParameter="{x:Static storage:SortBy.Size}" IsChecked="{Binding Sort, Mode=OneWay, Converter={StaticResource Equal}, ConverterParameter={x:Static storage:SortBy.Size}}" />
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                        </Button>
+                        <Button DockPanel.Dock="Right" Command="{Binding ToggleViewCommand}">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                    <Setter Property="ui:Look.Glyph" Value="&#xE8FD;" />
+                                    <Setter Property="AutomationProperties.Name" Value="Показать списком" />
+                                    <Setter Property="ToolTip" Value="Показать списком" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowAsList}" Value="True">
+                                            <Setter Property="ui:Look.Glyph" Value="&#xF0E2;" />
+                                            <Setter Property="AutomationProperties.Name" Value="Показать плитками" />
+                                            <Setter Property="ToolTip" Value="Показать плитками" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <StackPanel VerticalAlignment="Center" Margin="20,0,8,0">
+                            <TextBlock Style="{StaticResource Name}" Text="{Binding Title}" FontSize="15" />
+                            <TextBlock Style="{StaticResource OneLine}" Text="{Binding About}" />
+                        </StackPanel>
+                    </DockPanel>
+                    <!-- Действия с выбранным -->
+                    <DockPanel Visibility="{Binding IsPicking, Converter={StaticResource Visible}}" Background="{DynamicResource Back}">
+                        <Button DockPanel.Dock="Left" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE711;" Command="{Binding ClearPickedCommand}" Margin="8,0,4,0" AutomationProperties.Name="Снять выбор" ToolTip="Снять выбор (Esc)" />
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,10,0">
+                            <Button Style="{StaticResource FlatButton}" Content="Выбрать всё" Command="{Binding PickAllCommand}" />
+                            <Button Style="{StaticResource FlatButton}" Content="Переместить" Command="{Binding MovePickedCommand}" />
+                            <Button Style="{StaticResource FlatButton}" Content="Сохранить копии" Command="{Binding SavePickedCommand}" />
+                            <Button Style="{StaticResource RedButton}" Content="Удалить" Command="{Binding DeletePickedCommand}" />
+                        </StackPanel>
+                        <TextBlock Style="{StaticResource Name}" FontSize="15" Text="{Binding PickedText}" VerticalAlignment="Center" Margin="4,0,0,0" />
+                    </DockPanel>
+                </Grid>
+            </Border>
+
+            <!-- Строка ввода: здесь вместо текста файлы -->
+            <Border DockPanel.Dock="Bottom" Background="{DynamicResource Back}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Visibility="{Binding CanAttach, Converter={StaticResource Visible}}">
+                <Button Style="{StaticResource RowButton}" Height="52" Padding="17,0" ui:Look.Glyph="&#xE723;" Command="{Binding AttachCommand}" AutomationProperties.Name="Добавить файлы">
+                    <TextBlock Style="{StaticResource Quiet}" FontSize="14.5" Text="Нажмите или перетащите файлы сюда: они зашифруются на этом компьютере" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                </Button>
+            </Border>
+
+            <Grid x:Name="Feed" Background="Transparent" AllowDrop="True" DragEnter="OnDragEnter" DragOver="OnDragOver" DragLeave="OnDragLeave" Drop="OnDrop" SizeChanged="OnFeedSize">
+                <ItemsControl x:Name="Items" ItemsSource="{Binding Rows}" Focusable="False" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1">
+                    <ItemsControl.Template>
+                        <ControlTemplate TargetType="ItemsControl">
+                            <ScrollViewer x:Name="Scroll" CanContentScroll="True" Padding="0,2,0,10">
+                                <ItemsPresenter />
+                            </ScrollViewer>
+                        </ControlTemplate>
+                    </ItemsControl.Template>
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" Visibility="{Binding Empty, Converter={StaticResource Visible}}">
+                    <Image Source="{StaticResource Logo}" Width="96" Height="96" Opacity="0.9" />
+                    <TextBlock Style="{StaticResource Quiet}" FontSize="15" LineHeight="22" TextAlignment="Center" Text="{Binding Empty}" Margin="0,18,0,0" MaxWidth="380" />
+                </StackPanel>
+                <!-- Файлы тащат над окном -->
+                <Border x:Name="DropHint" Margin="14" CornerRadius="12" Background="{DynamicResource DropBack}" Visibility="Collapsed" IsHitTestVisible="False">
+                    <Grid Margin="14">
+                        <Rectangle RadiusX="10" RadiusY="10" Stroke="{DynamicResource Accent}" StrokeThickness="2" StrokeDashArray="5 4" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE72E;" FontSize="34" Foreground="{DynamicResource Accent}" Margin="0,0,0,12" />
+                            <TextBlock FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" TextAlignment="Center" Text="Отпустите файлы здесь" />
+                            <TextBlock Style="{StaticResource Quiet}" TextAlignment="Center" Margin="0,4,0,0" Text="{Binding Title, StringFormat=Они зашифруются и попадут в «{0}»}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+        </DockPanel>
+
+        <!-- Меню сбоку -->
+        <Grid Grid.ColumnSpan="2" x:Name="DrawerLayer" Visibility="Collapsed" Panel.ZIndex="5">
+            <Border x:Name="DrawerVeil" Background="#66000000" MouseLeftButtonDown="OnDrawerVeil" />
+            <Border x:Name="Drawer" Width="286" HorizontalAlignment="Left" Background="{DynamicResource Back}">
+                <Border.RenderTransform>
+                    <TranslateTransform X="-286" />
+                </Border.RenderTransform>
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top" Margin="24,20,20,14">
+                        <Grid Width="54" Height="54" HorizontalAlignment="Left">
+                            <Ellipse Fill="{DynamicResource Accent}" />
+                            <TextBlock Text="{Binding AccountInitial}" Foreground="White" FontSize="23" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBlock Style="{StaticResource Name}" FontSize="15" Text="{Binding Account}" Margin="0,12,0,0" />
+                        <TextBlock Style="{StaticResource OneLine}" Text="Аккаунт Telegram" />
+                    </StackPanel>
+                    <Rectangle DockPanel.Dock="Top" Height="1" Fill="{DynamicResource Line}" Margin="0,0,0,6" />
+                    <StackPanel DockPanel.Dock="Bottom" Margin="24,0,20,16">
+                        <TextBlock Style="{StaticResource Small}" FontWeight="SemiBold" Text="МедиаСейф" />
+                        <TextBlock Style="{StaticResource Small}" Text="{Binding Version}" />
+                    </StackPanel>
+                    <StackPanel>
+                        <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE902;" Content="Добавить группу" Command="{Binding AddGroupCommand}" />
+                        <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE710;" Content="Новая категория" Command="{Binding AddCategoryCommand}" />
+                        <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления" Command="{Binding SaveKeyCommand}" />
+                        <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE890;" Content="Что видит Telegram" Command="{Binding ShowPrivacyCommand}" />
+                        <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE713;" Content="Настройки" Command="{Binding OpenSettingsCommand}" />
+                        <Button Style="{StaticResource RowButton}" ui:Look.Glyph="&#xE72E;" Content="Запереть архив" Command="{Binding LockCommand}" />
+                        <CheckBox Style="{StaticResource Switch}" Padding="24,12" IsChecked="{Binding IsDark}" AutomationProperties.Name="Ночной режим">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE708;" FontSize="19" Width="22" TextAlignment="Center" Margin="0,0,20,0" Foreground="{DynamicResource Icon}" />
+                                <TextBlock Text="Ночной режим" FontSize="14" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </CheckBox>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>
