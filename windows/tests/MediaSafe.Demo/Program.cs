@@ -48,7 +48,10 @@ public static class Program
             {
                 var lines = File.ReadAllLines(acts);
                 File.Delete(acts);
-                foreach (var line in lines) shown?.Dispatcher.BeginInvoke(() => Act(shown, (Ui.AppModel)shown.DataContext, line));
+                foreach (var line in lines)
+                    // Логотип группы меняют не в программе, а в самом Telegram.
+                    if (line.StartsWith("face ")) library?.SetPhoto(cloud.Chats[0], File.ReadAllBytes(line[5..]));
+                    else shown?.Dispatcher.BeginInvoke(() => Act(shown, (Ui.AppModel)shown.DataContext, line));
             }
             var online = !File.Exists(Path.Combine(home, "offline"));
             if (online == cloud.Online || library is null) return;
@@ -83,14 +86,48 @@ public static class Program
             case "shot":
                 Shoot(window, rest);
                 break;
+            case "many":
+                Many(EngineOf(model), int.Parse(rest));
+                break;
+            case "day":
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                model.Shell!.Feed.Reveal(DateTime.Parse(rest));
+                window.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => Console.WriteLine($"день {rest}: {clock.ElapsedMilliseconds} мс"));
+                break;
+            case "icon":
+                ((Ui.CategoryModel)model.Dialog!).TakePicture(rest);
+                break;
             case "key":
                 _ = ((Ui.SetupModel)model.Screen!).TakeKeyFile(rest);
                 break;
             case "savekey":
                 var parts = rest.Split('|');
-                File.WriteAllText(parts[0], ((Engine)typeof(Ui.AppModel).GetField("engine", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(model)!).Keys.Export(parts[1]));
+                File.WriteAllText(parts[0], EngineOf(model).Keys.Export(parts[1]));
                 break;
         }
+    }
+
+    private static Engine EngineOf(Ui.AppModel model) => (Engine)typeof(Ui.AppModel).GetField("engine", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(model)!;
+
+    /// <summary>Много снимков за два с лишним года, без самих файлов: проверить, не тормозит ли окно.</summary>
+    private static void Many(Engine engine, int count)
+    {
+        var random = new Random(7);
+        var chat = engine.Catalog.All[0].ChatId;
+        engine.Catalog.Change(chat, archive =>
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var added = new DateTimeOffset(DateTime.Today).AddMinutes(-60.0 * i - i / 7 * 3);
+                var item = new Vault.ItemCard
+                {
+                    Id = Vault.DocName.NewId(), Name = $"Фото {i}.jpg", Type = Vault.ItemType.Photo, Size = 3_000_000, Added = added.AddSeconds(random.Next(20)), At = added, Created = added, Thumb = 100,
+                    Width = i % 3 == 0 ? 900 : 1600, Height = 1200, Comment = i % 11 == 0 ? "Подпись под снимком, иногда длинная, чтобы строки были разной высоты" : "",
+                };
+                archive = archive.With(item, Vault.DocName.Card(Vault.DocName.NewId()).ToString());
+            }
+            return archive;
+        });
     }
 
     /// <summary>Рисует окно в файл само, без экрана: так его видно и на невидимом рабочем столе. Поверх окна подсказки и меню не попадут.</summary>

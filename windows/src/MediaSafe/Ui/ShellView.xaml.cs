@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using MediaSafe.Vault;
 
 namespace MediaSafe.Ui;
 
@@ -16,7 +17,7 @@ public partial class ShellView
     /// <summary>Столько точек сверху остаётся над найденным сообщением: там плавает дата.</summary>
     private const double Above = 44;
 
-    private readonly DispatcherTimer resting;
+    private readonly DispatcherTimer resting, looking;
     private ScrollViewer? scroll;
 
     /// <summary>Лента стоит в самом низу и должна там оставаться, когда приходит новое.</summary>
@@ -27,6 +28,8 @@ public partial class ShellView
         InitializeComponent();
         resting = new DispatcherTimer(DayRest, DispatcherPriority.Background, (_, _) => HideDay(), Dispatcher);
         resting.Stop();
+        // Пока ленту крутят, видео в ней не заводятся: иначе каждое мелькнувшее начинало бы скачиваться.
+        looking = new DispatcherTimer(TimeSpan.FromMilliseconds(260), DispatcherPriority.Background, (_, _) => LookAtVideos(), Dispatcher);
         DataContextChanged += (_, change) =>
         {
             if (change.OldValue is ShellModel old) Leave(old);
@@ -36,6 +39,7 @@ public partial class ShellView
         Unloaded += (_, _) =>
         {
             resting.Stop();
+            looking.Stop();
             if (DataContext is ShellModel model) Leave(model);
         };
     }
@@ -61,6 +65,7 @@ public partial class ShellView
     private void OnModelChanged(object? sender, PropertyChangedEventArgs change)
     {
         if (change.PropertyName == nameof(ShellModel.IsDrawerOpen)) MoveDrawer(Model.IsDrawerOpen);
+        if (change.PropertyName is nameof(ShellModel.Videos) or nameof(ShellModel.IsFeed)) LookSoon();
         // Другая категория показывается с начала, а лента с конца: новое в ней внизу.
         if (change.PropertyName is not (nameof(ShellModel.Place) or nameof(ShellModel.Search) or nameof(ShellModel.Sort) or nameof(ShellModel.View))) return;
         (Items.Template.FindName("Scroll", Items) as ScrollViewer)?.ScrollToTop();
@@ -79,6 +84,7 @@ public partial class ShellView
             else if (isAtBottom && change.ViewportHeightChange != 0) ToBottom();
             Down.Visibility = scroll.ScrollableHeight - scroll.VerticalOffset > 500 ? Visibility.Visible : Visibility.Collapsed;
             if (change.VerticalChange != 0) ShowDay();
+            LookSoon();
         };
         // Колесо крутят вверх, значит, стоять внизу больше не надо.
         Messages.PreviewMouseWheel += (_, wheel) => isAtBottom &= wheel.Delta < 0;
@@ -88,6 +94,7 @@ public partial class ShellView
     private void OnFeedChanged()
     {
         if (isAtBottom) ToBottom();
+        LookSoon();
     }
 
     /// <summary>Высота строк, до которых ещё не докрутили, известна лишь примерно, поэтому до самого низа доходим в несколько шагов.</summary>
@@ -131,6 +138,42 @@ public partial class ShellView
 
     private void OnDown(object sender, RoutedEventArgs e) => ToBottom();
 
+    private void LookSoon()
+    {
+        looking.Stop();
+        looking.Start();
+    }
+
+    /// <summary>Отдаёт модели видео, которые видны хотя бы наполовину: они начнут играть прямо в ленте.</summary>
+    private void LookAtVideos()
+    {
+        looking.Stop();
+        if (DataContext is not ShellModel model || scroll is null) return;
+        var middle = scroll.ViewportHeight / 2;
+        var visible = new List<(ItemModel Item, double Off)>();
+        if (model.IsFeed && Panel(Messages) is { } panel)
+            foreach (var place in Within<VideoPicture>(panel))
+            {
+                if (place is not { DataContext: ItemModel { Card.Type: ItemType.Video } item, IsVisible: true, ActualHeight: > 0 }) continue;
+                var top = place.TransformToAncestor(scroll).Transform(default).Y;
+                var seen = Math.Min(top + place.ActualHeight, scroll.ViewportHeight) - Math.Max(top, 0);
+                if (seen >= place.ActualHeight / 2) visible.Add((item, Math.Abs(top + place.ActualHeight / 2 - middle)));
+            }
+        model.Videos.Show([.. visible.OrderBy(video => video.Off).Select(video => video.Item)]);
+    }
+
+    private static IEnumerable<T> Within<T>(DependencyObject place) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(place); i++)
+        {
+            var child = VisualTreeHelper.GetChild(place, i);
+            if (child is T found) yield return found;
+            else foreach (var inner in Within<T>(child)) yield return inner;
+        }
+    }
+
+    private static VirtualizingStackPanel? Panel(DependencyObject place) => Within<VirtualizingStackPanel>(place).FirstOrDefault();
+
     /// <summary>Пока ленту крутят, наверху видно, какой это день.</summary>
     private void ShowDay()
     {
@@ -169,16 +212,6 @@ public partial class ShellView
         if (Panel(Messages) is not { } panel) yield break;
         foreach (UIElement child in panel.Children)
             if (child is ListBoxItem { DataContext: FeedRow row } place && place.IsVisible) yield return (row, place.TransformToAncestor(scroll!).Transform(default).Y);
-
-        static VirtualizingStackPanel? Panel(DependencyObject place)
-        {
-            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(place); i++)
-            {
-                var child = VisualTreeHelper.GetChild(place, i);
-                if ((child as VirtualizingStackPanel ?? Panel(child)) is { } found) return found;
-            }
-            return null;
-        }
     }
 
     private void OnFloatingDay(object sender, RoutedEventArgs e)
@@ -230,7 +263,7 @@ public partial class ShellView
     private void OnDelete(object sender, RoutedEventArgs e) => Model.Delete([Of<ItemModel>(sender)]);
     private void OnAddCategory(object sender, RoutedEventArgs e) => Model.AddCategoryCommand.Execute(Of<PlaceRow>(sender));
     private void OnRemoveGroup(object sender, RoutedEventArgs e) => Model.RemoveGroupCommand.Execute(Of<ArchiveRow>(sender));
-    private void OnRenameCategory(object sender, RoutedEventArgs e) => Model.RenameCategoryCommand.Execute(Of<CategoryRow>(sender));
+    private void OnRenameCategory(object sender, RoutedEventArgs e) => Model.ChangeCategoryCommand.Execute(Of<CategoryRow>(sender));
     private void OnRemoveCategory(object sender, RoutedEventArgs e) => Model.RemoveCategoryCommand.Execute(Of<CategoryRow>(sender));
 
     // Перетаскивание файлов. Мы их только читаем, поэтому отправителю всегда отвечаем «копия».

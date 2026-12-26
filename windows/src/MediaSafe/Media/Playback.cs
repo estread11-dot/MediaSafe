@@ -30,6 +30,8 @@ public sealed class Playback : IDisposable
     private readonly Lock gate = new();
     private VideoCanvas? canvas;
     private bool closed;
+    private TimeSpan startAt;
+    private double speed = 1;
 
     /// <param name="stream">Поток с перемоткой. Плеер закроет его сам.</param>
     /// <param name="mime">Вид файла: по нему Windows выбирает, чем его открывать.</param>
@@ -40,6 +42,9 @@ public sealed class Playback : IDisposable
         player.CommandManager.IsEnabled = false;
         player.MediaOpened += (_, _) =>
         {
+            if (startAt > TimeSpan.Zero && startAt < Length) player.PlaybackSession.Position = startAt;
+            // Скорость, выбранную до открытия, плеер забывает.
+            player.PlaybackSession.PlaybackRate = speed;
             IsOpened = true;
             Changed?.Invoke();
         };
@@ -103,6 +108,23 @@ public sealed class Playback : IDisposable
         get => player.IsMuted;
         set => player.IsMuted = value;
     }
+
+    /// <summary>Играть по кругу. Тогда запись не заканчивается никогда.</summary>
+    public bool IsLooping
+    {
+        get => player.IsLoopingEnabled;
+        set => player.IsLoopingEnabled = value;
+    }
+
+    /// <summary>Единица — обычная скорость.</summary>
+    public double Speed
+    {
+        get => speed;
+        set => player.PlaybackSession.PlaybackRate = speed = value;
+    }
+
+    /// <summary>Начать не с начала. Говорить об этом надо до того, как запись откроется.</summary>
+    public void StartAt(TimeSpan place) => startAt = place;
 
     public void Play()
     {

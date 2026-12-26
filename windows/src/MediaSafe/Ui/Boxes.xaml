@@ -53,16 +53,39 @@
         </StackPanel>
     </DataTemplate>
 
-    <DataTemplate DataType="{x:Type ui:CategoryNameModel}">
-        <StackPanel Width="372" Margin="24,20">
+    <!-- Категория: название и значок -->
+    <DataTemplate DataType="{x:Type ui:CategoryModel}">
+        <StackPanel Width="408" Margin="24,20">
             <TextBlock Style="{StaticResource BoxTitle}" Text="{Binding Title}" />
-            <TextBox ui:Look.Label="Название" ui:Look.Hint="Например, Лисы" MaxLength="100" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Margin="0,18,0,0">
-                <TextBox.InputBindings>
-                    <KeyBinding Key="Enter" Command="{Binding SaveCommand}" />
-                </TextBox.InputBindings>
-            </TextBox>
-            <TextBlock Style="{StaticResource Small}" Margin="0,12,0,0" Text="Название тоже шифруется, Telegram его не увидит." />
+            <DockPanel Margin="0,18,0,0">
+                <ui:Face DockPanel.Dock="Left" Width="64" Height="64" Margin="0,0,18,0" Picture="{Binding Emblem.Picture}" Fill="{Binding Emblem.Fill}" Sign="{Binding Emblem.Sign}" />
+                <TextBox VerticalAlignment="Center" ui:Look.Label="Название" ui:Look.Hint="Например, Лисы" MaxLength="100" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}">
+                    <TextBox.InputBindings>
+                        <KeyBinding Key="Enter" Command="{Binding SaveCommand}" />
+                    </TextBox.InputBindings>
+                </TextBox>
+            </DockPanel>
+            <DockPanel Margin="0,18,0,4">
+                <Button DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Height="30" Padding="8,0" Content="Убрать значок" Command="{Binding ClearIconCommand}" Visibility="{Binding Emblem.IsOwn, Converter={StaticResource Visible}}" />
+                <Button DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Height="30" Padding="8,0" Content="Своя картинка" Command="{Binding PickPictureCommand}" />
+                <TextBlock Style="{StaticResource Name}" Text="Значок" VerticalAlignment="Center" />
+            </DockPanel>
+            <ItemsControl ItemsSource="{Binding Icons}" Focusable="False" Margin="-6,0,-6,0">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <UniformGrid Columns="12" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Button Style="{StaticResource IconButton}" Width="34" Height="34" ui:Look.Radius="8" FontSize="18" FontFamily="Segoe UI Emoji" Foreground="{DynamicResource Ink}" Content="{Binding}" AutomationProperties.Name="{Binding}"
+                                Command="{Binding DataContext.PickIconCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding}" />
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Style="{StaticResource Small}" Margin="0,12,0,0" Text="Название и значок тоже шифруются, Telegram их не увидит." />
             <TextBlock Style="{StaticResource BoxError}" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <ProgressBar IsIndeterminate="True" Margin="0,14,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" />
             <StackPanel Style="{StaticResource BoxButtons}">
                 <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
                 <Button Style="{StaticResource FlatButton}" Content="{Binding Accept}" Command="{Binding SaveCommand}" IsEnabled="{Binding IsFree}" />
@@ -438,6 +461,20 @@
                     <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE72E;" Content="Сменить пароль архива" Command="{Binding ChangePasswordCommand}" />
                     <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления" Command="{Binding SaveKeyCommand}" />
                     <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE890;" Content="Что видит Telegram" Command="{Binding ShowPrivacyCommand}" />
+
+                    <TextBlock Style="{StaticResource Section}" Text="Видео в ленте" />
+                    <RadioButton Style="{StaticResource Choice}" IsChecked="{Binding PlaysInFeed}" AutomationProperties.Name="Играть сразу">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Body}" Text="Играть сразу, без звука" />
+                            <TextBlock Style="{StaticResource Small}" Text="Если видео не больше 50 МБ или уже скачано на этот компьютер." />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource Choice}" IsChecked="{Binding ShowsPictures}" AutomationProperties.Name="Только картинка">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Body}" Text="Показывать только картинку" />
+                            <TextBlock Style="{StaticResource Small}" Text="Само видео скачается, когда вы по нему щёлкнете." />
+                        </StackPanel>
+                    </RadioButton>
 
                     <TextBlock Style="{StaticResource Section}" Text="Копии на этом компьютере" />
                     <TextBlock Style="{StaticResource Small}" Margin="22,0,22,12" Text="Скачанное остаётся здесь зашифрованным, чтобы не скачивать его снова. Когда места не хватает, первым стирается то, что вы дольше не открывали." />

@@ -24,9 +24,13 @@ public sealed partial class AppModel : ObservableObject
     /// <summary>Что из выбранного не попало в архив. Окошко висит, пока его не закроет сам пользователь.</summary>
     private NoteModel? report;
 
-    private DateTimeOffset touched;
+    /// <summary>Долгое кино досмотреть успеешь, а музыка, забытая по кругу, архив открытым не держит.</summary>
+    private static readonly TimeSpan LongestPlaying = TimeSpan.FromHours(4);
+
+    private DateTimeOffset touched, handled;
     private DateTimeOffset noticeUntil;
     private int ticks;
+    private bool isWatched = true;
 
     [ObservableProperty] private object? screen;
     [ObservableProperty] private DialogModel? dialog;
@@ -36,7 +40,7 @@ public sealed partial class AppModel : ObservableObject
     public AppModel(Engine engine, Themes themes, TimeProvider time)
     {
         (this.engine, this.themes, this.time) = (engine, themes, time);
-        touched = time.GetUtcNow();
+        touched = handled = time.GetUtcNow();
         engine.Keys.Changed += _ => dispatcher.BeginInvoke(ShowScreen);
         timer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => Tick(), dispatcher);
         ShowScreen();
@@ -44,7 +48,16 @@ public sealed partial class AppModel : ObservableObject
     }
 
     /// <summary>Окно на экране: без него незачем тратить силы на обновление картинки.</summary>
-    public bool IsWatched { get; set; } = true;
+    public bool IsWatched
+    {
+        get => isWatched;
+        set
+        {
+            if (isWatched == value) return;
+            isWatched = value;
+            Shell?.Watch(value);
+        }
+    }
 
     public bool CanShowFile => NoticeFile is not null;
     public ShellModel? Shell => Screen as ShellModel;
@@ -53,7 +66,7 @@ public sealed partial class AppModel : ObservableObject
     public bool HasSecrets => Dialog?.HasSecrets == true || Screen is SetupModel { HasSecrets: true } or LockModel;
 
     /// <summary>Пользователь что-то делает: время до блокировки считается заново.</summary>
-    public void Touch() => touched = time.GetUtcNow();
+    public void Touch() => touched = handled = time.GetUtcNow();
 
     private void ShowScreen()
     {
@@ -157,8 +170,8 @@ public sealed partial class AppModel : ObservableObject
         if (engine.Keys.State == LockState.Open)
         {
             var limit = engine.Options.Current.LockAfterMinutes;
-            // Пока идёт видео, человек на месте, хоть и не трогает мышь. Но видео могло и застрять без связи.
-            if (Shell?.Viewer?.Player is { IsMoving: true } || Dialog is SavingModel { IsWorking: true }) Touch();
+            // Пока идёт видео или музыка, человек на месте, хоть и не трогает мышь. Но запись могла и застрять без связи.
+            if ((Shell?.Viewer?.Player is { IsMoving: true } || Shell?.Music?.Player is { IsMoving: true }) && now - handled < LongestPlaying || Dialog is SavingModel { IsWorking: true }) touched = now;
             if (limit > 0 && now - touched > TimeSpan.FromMinutes(limit))
             {
                 engine.Lock();

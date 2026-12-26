@@ -79,13 +79,13 @@ public partial class ViewerView
     private void OnStageClick(object sender, MouseButtonEventArgs e)
     {
         if (Model is not { } model) return;
-        if (model.Player is { } player && !model.IsSound)
+        // Нажатие на само видео ставит его на паузу, а мимо него — возвращает в ленту, как в Telegram.
+        if (model.Player is { } player && Video.Holds(e.GetPosition(Video)))
         {
             if (e.ClickCount == 2) model.ToggleFullCommand.Execute(null);
             player.Toggle();
         }
-        // Нажатие мимо снимка закрывает просмотр, как в Telegram.
-        else if (model.Player is null && e.ClickCount == 1) model.Close();
+        else if (e.ClickCount == 1) model.Close();
     }
 
     private void OnStageMove(object sender, MouseEventArgs e)

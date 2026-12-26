@@ -178,15 +178,27 @@ public sealed class ShellTests : LabTests
     public Task A_removed_category_keeps_its_items() => OnScreen(async () =>
     {
         var (device, chat, shell) = await Filled();
-        shell.RenameCategoryCommand.Execute(Category(shell, "Лисы"));
-        var name = Asked<CategoryNameModel>();
+        shell.ChangeCategoryCommand.Execute(Category(shell, "Лисы"));
+        var name = Asked<CategoryModel>();
+        Assert.Equal("Л", name.Emblem.Sign);
+        name.PickIconCommand.Execute("🦊");
         name.Name = "собаки";
         await name.SaveCommand.ExecuteAsync(null);
         Assert.Contains("уже есть", name.Error);
         name.Name = "Рыжие";
         await name.SaveCommand.ExecuteAsync(null);
         shell.Refresh();
-        Assert.Equal("3", Category(shell, "Рыжие").Count);
+        Assert.Equal(("3", "🦊", true), (Category(shell, "Рыжие").Count, Category(shell, "Рыжие").Emblem!.Sign, Category(shell, "Рыжие").Emblem!.IsOwn));
+
+        // Вместо эмодзи своя картинка: от широкой остаётся середина.
+        shell.ChangeCategoryCommand.Execute(Category(shell, "Рыжие"));
+        var look = Asked<CategoryModel>();
+        look.TakePicture(Path.Combine(Home, "нет такой.jpg"));
+        Assert.Contains("не получилось", look.Error);
+        look.TakePicture(Path.Combine(AppContext.BaseDirectory, "vectors", "media", "turned.jpg"));
+        Assert.Equal(("", look.Emblem.Picture!.PixelWidth), (look.Error, look.Emblem.Picture.PixelHeight));
+        await look.SaveCommand.ExecuteAsync(null);
+        await See(shell, () => Category(shell, "Рыжие").Emblem!.Picture is not null, "картинка на кружке категории");
         shell.RemoveCategoryCommand.Execute(Category(shell, "Рыжие"));
         await Asked<QuestionModel>().AgreeCommand.ExecuteAsync(null);
         shell.Refresh();

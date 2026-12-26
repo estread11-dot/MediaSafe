@@ -157,14 +157,36 @@
                     <ControlTemplate TargetType="Button">
                         <Grid>
                             <ui:Thumb Item="{Binding}" Back="{DynamicResource TileBack}" Corner="0" />
+                            <ui:VideoPicture Player="{Binding Mini.Player}" Covers="True" IsHitTestVisible="False" />
                             <Border x:Name="Shade" Background="#14000000" Visibility="Collapsed" IsHitTestVisible="False" />
                             <Grid x:Name="Play" Width="48" Height="48" IsHitTestVisible="False" Visibility="Collapsed">
                                 <Ellipse Fill="#73000000" />
                                 <Path Data="M0,0 L17,10 L0,20 Z" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="4,0,0,0" />
                             </Grid>
                             <Border x:Name="Length" CornerRadius="9" Background="#73000000" Padding="7,2" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" IsHitTestVisible="False" Visibility="Collapsed">
-                                <TextBlock Text="{Binding Length}" Foreground="White" FontSize="12" />
+                                <TextBlock x:Name="LengthText" Text="{Binding Length}" Foreground="White" FontSize="12" />
                             </Border>
+                            <!-- Видео играет: сколько осталось и звук -->
+                            <Button x:Name="Sound" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" Focusable="False" Cursor="Hand" Command="{Binding Mini.ToggleSoundCommand}" Visibility="Collapsed" ToolTip="Звук" AutomationProperties.Name="Звук видео в ленте">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Shape" CornerRadius="12" Background="#73000000" Padding="9,3,8,3">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Mini.Left}" Foreground="White" FontSize="12.5" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="Horn" Style="{StaticResource Glyph}" Text="&#xE767;" Foreground="White" FontSize="13" Margin="6,0,0,0" />
+                                            </StackPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Mini.IsMuted}" Value="True">
+                                                <Setter TargetName="Horn" Property="Text" Value="&#xE74F;" />
+                                            </DataTrigger>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Shape" Property="Background" Value="#A6000000" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
                             <ContentPresenter ContentTemplate="{StaticResource ItemMark}" Content="{Binding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             <Border x:Name="Chosen" BorderThickness="4" BorderBrush="{DynamicResource Accent}" Visibility="Collapsed" IsHitTestVisible="False" />
                             <Button x:Name="Pick" Style="{StaticResource PickMark}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="4" Visibility="Hidden" />
@@ -176,6 +198,11 @@
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsWaiting}" Value="True">
                                 <Setter TargetName="Play" Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Mini.IsRunning}" Value="True">
+                                <Setter TargetName="Play" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="Length" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="Sound" Property="Visibility" Value="Visible" />
                             </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Shade" Property="Visibility" Value="Visible" />
@@ -263,6 +290,15 @@
                                 </StackPanel>
                             </DockPanel>
                             <ControlTemplate.Triggers>
+                                <DataTrigger Binding="{Binding Card.Type}" Value="Audio">
+                                    <Setter TargetName="Kind" Property="Text" Value="&#xE768;" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                    <Setter TargetName="Kind" Property="Text" Value="&#xE769;" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                    <Setter TargetName="Words" Property="Foreground" Value="{DynamicResource Link}" />
+                                </DataTrigger>
                                 <DataTrigger Binding="{Binding IsWaiting}" Value="True">
                                     <Setter TargetName="Kind" Property="Visibility" Value="Hidden" />
                                 </DataTrigger>
@@ -483,7 +519,7 @@
             <Border x:Name="Row" Height="40" Padding="30,0,14,0" Background="Transparent" Cursor="Hand" AutomationProperties.Name="{Binding Title}">
                 <Border.ContextMenu>
                     <ContextMenu x:Name="Menu" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                        <MenuItem Header="Переименовать" ui:Look.Glyph="&#xE70F;" Click="OnRenameCategory" IsEnabled="{Binding IsReal}" />
+                        <MenuItem Header="Название и значок" ui:Look.Glyph="&#xE70F;" Click="OnRenameCategory" IsEnabled="{Binding IsReal}" />
                         <MenuItem Header="Убрать категорию" ui:Look.Glyph="&#xE74D;" Click="OnRemoveCategory" IsEnabled="{Binding IsReal}" />
                     </ContextMenu>
                 </Border.ContextMenu>
@@ -646,6 +682,79 @@
                         </StackPanel>
                         <TextBlock Style="{StaticResource Name}" FontSize="15" Text="{Binding PickedText}" VerticalAlignment="Center" Margin="4,0,0,0" />
                     </DockPanel>
+                </Grid>
+            </Border>
+
+            <!-- Музыка -->
+            <Border DockPanel.Dock="Top" Height="44" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Background="{DynamicResource Back}" Panel.ZIndex="1" Visibility="{Binding Music, Converter={StaticResource Visible}}">
+                <Grid DataContext="{Binding Music}">
+                    <DockPanel Margin="10,0,6,2">
+                        <Button DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="36" Height="36" Focusable="False" ui:Look.Glyph="&#xE892;" ui:Look.GlyphSize="14" Command="{Binding PreviousCommand}" AutomationProperties.Name="Предыдущая песня" ToolTip="Предыдущая песня" />
+                        <Button DockPanel.Dock="Left" Command="{Binding ToggleCommand}">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                    <Setter Property="Width" Value="36" />
+                                    <Setter Property="Height" Value="36" />
+                                    <Setter Property="Focusable" Value="False" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                                    <Setter Property="ui:Look.Glyph" Value="&#xE768;" />
+                                    <Setter Property="AutomationProperties.Name" Value="Включить музыку" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Player.IsPlaying}" Value="True">
+                                            <Setter Property="ui:Look.Glyph" Value="&#xE769;" />
+                                            <Setter Property="AutomationProperties.Name" Value="Остановить музыку" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="36" Height="36" Focusable="False" ui:Look.Glyph="&#xE893;" ui:Look.GlyphSize="14" Command="{Binding NextCommand}" AutomationProperties.Name="Следующая песня" ToolTip="Следующая песня" />
+                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="36" Height="36" Focusable="False" ui:Look.Glyph="&#xE711;" ui:Look.GlyphSize="13" Command="{Binding CloseCommand}" AutomationProperties.Name="Закрыть музыку" ToolTip="Закрыть" />
+                        <Slider DockPanel.Dock="Right" Width="74" Maximum="1" LargeChange="0.1" SmallChange="0.05" Value="{Binding Player.Volume}" Focusable="False" VerticalAlignment="Center" Margin="0,0,6,0" AutomationProperties.Name="Громкость музыки" />
+                        <Button DockPanel.Dock="Right" Command="{Binding Player.MuteCommand}">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                    <Setter Property="Width" Value="34" />
+                                    <Setter Property="Height" Value="34" />
+                                    <Setter Property="Focusable" Value="False" />
+                                    <Setter Property="ui:Look.GlyphSize" Value="16" />
+                                    <Setter Property="ui:Look.Glyph" Value="&#xE767;" />
+                                    <Setter Property="AutomationProperties.Name" Value="Выключить звук музыки" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Player.IsMuted}" Value="True">
+                                            <Setter Property="ui:Look.Glyph" Value="&#xE74F;" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button DockPanel.Dock="Right" Command="{Binding Player.TurnRepeatCommand}" ToolTip="{Binding Player.RepeatHint}" AutomationProperties.Name="Повтор музыки" AutomationProperties.HelpText="{Binding Player.RepeatHint}">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                    <Setter Property="Width" Value="34" />
+                                    <Setter Property="Height" Value="34" />
+                                    <Setter Property="Focusable" Value="False" />
+                                    <Setter Property="ui:Look.GlyphSize" Value="16" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                                    <Setter Property="ui:Look.Glyph" Value="&#xE8EE;" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Player.Repeat}" Value="Off">
+                                            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Player.Repeat}" Value="One">
+                                            <Setter Property="ui:Look.Glyph" Value="&#xE8ED;" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Height="34" MinWidth="40" Padding="5,0" Focusable="False" Content="{Binding Player.SpeedText}" Command="{Binding Player.TurnSpeedCommand}" VerticalAlignment="Center" AutomationProperties.Name="Скорость музыки" ToolTip="Скорость" />
+                        <TextBlock DockPanel.Dock="Right" Style="{StaticResource Small}" Text="{Binding Player.Time}" VerticalAlignment="Center" Margin="10,0,8,0" />
+                        <TextBlock VerticalAlignment="Center" Margin="8,0,0,0" FontSize="14" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Ink}">
+                            <Run Text="{Binding Item.Title, Mode=OneWay}" FontWeight="SemiBold" /><Run Text="  " /><Run Text="{Binding Player.Error, Mode=OneWay}" Foreground="{DynamicResource RedText}" />
+                        </TextBlock>
+                    </DockPanel>
+                    <Slider VerticalAlignment="Bottom" Margin="0,0,0,-8" Maximum="{Binding Player.Length}" Value="{Binding Player.Place}" LargeChange="10" SmallChange="5" Focusable="False" AutomationProperties.Name="Перемотка музыки" />
                 </Grid>
             </Border>
 

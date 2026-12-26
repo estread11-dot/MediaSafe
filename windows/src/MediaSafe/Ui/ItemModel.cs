@@ -35,6 +35,14 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
     [ObservableProperty] private double fraction;
     [ObservableProperty] private bool isPicked;
 
+    /// <summary>Видео, которое сейчас играет прямо в ленте.</summary>
+    [ObservableProperty] private MiniPlayer? mini;
+
+    /// <summary>Эта песня стоит в плеере.</summary>
+    [ObservableProperty] private bool isCurrent;
+
+    [ObservableProperty] private bool isPlaying;
+
     public long ChatId { get; } = chatId;
     public string Id { get; } = id;
 

@@ -26,16 +26,19 @@
         <ui:ZoomPicture x:Name="Picture" Source="{Binding Shown}" Margin="0,0,0,0" />
 
         <!-- Видео -->
-        <ui:VideoPicture x:Name="Video" Player="{Binding Player.Player}" IsHitTestVisible="False" />
-
-        <!-- Звук -->
-        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="40,0,40,120" Visibility="{Binding IsSound, Converter={StaticResource Visible}}">
-            <Grid Width="180" Height="180">
-                <Ellipse Fill="{StaticResource LogoSky}" />
-                <TextBlock Style="{StaticResource Glyph}" Text="&#xE8D6;" FontSize="72" Foreground="White" />
-            </Grid>
-            <TextBlock Text="{Binding Title}" Foreground="White" FontSize="20" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="560" Margin="0,24,0,0" />
-        </StackPanel>
+        <ui:VideoPicture x:Name="Video" Player="{Binding Player.Player}" IsHitTestVisible="False">
+            <ui:VideoPicture.Style>
+                <Style TargetType="ui:VideoPicture">
+                    <!-- Вокруг видео всегда есть поля: нажатие на них возвращает в ленту. -->
+                    <Setter Property="Margin" Value="84,60,84,66" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsFull}" Value="True">
+                            <Setter Property="Margin" Value="0" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </ui:VideoPicture.Style>
+        </ui:VideoPicture>
 
         <!-- Не получилось -->
         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Width="430" Visibility="{Binding Error, Converter={StaticResource Visible}}">
@@ -117,23 +120,27 @@
                             <Button Style="{StaticResource Round}" ui:Look.Glyph="&#xE74D;" Command="{Binding DeleteCommand}" AutomationProperties.Name="Удалить из Telegram" ToolTip="Удалить из Telegram" />
                         </StackPanel>
                         <Grid Visibility="{Binding Player, Converter={StaticResource Visible}}">
-                            <DockPanel VerticalAlignment="Center" MaxWidth="900">
+                            <DockPanel VerticalAlignment="Center" MaxWidth="1100">
+                                <Button DockPanel.Dock="Left" Style="{StaticResource Round}" ui:Look.Glyph="&#xE892;" ui:Look.GlyphSize="16" Command="{Binding PreviousCommand}" IsEnabled="{Binding HasPrevious}" AutomationProperties.Name="К предыдущему" ToolTip="Предыдущее (PageUp)" />
                                 <Button DockPanel.Dock="Left" Command="{Binding Player.ToggleCommand}">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource Round}">
                                             <Setter Property="ui:Look.Glyph" Value="&#xE768;" />
                                             <Setter Property="ui:Look.GlyphSize" Value="20" />
                                             <Setter Property="AutomationProperties.Name" Value="Играть" />
+                                            <Setter Property="ToolTip" Value="Играть (пробел)" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding Player.IsPlaying}" Value="True">
                                                     <Setter Property="ui:Look.Glyph" Value="&#xE769;" />
                                                     <Setter Property="AutomationProperties.Name" Value="Пауза" />
+                                                    <Setter Property="ToolTip" Value="Пауза (пробел)" />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Slider DockPanel.Dock="Right" Width="92" Maximum="1" LargeChange="0.1" SmallChange="0.05" Value="{Binding Player.Volume}" Focusable="False" VerticalAlignment="Center" Margin="0,0,10,0" AutomationProperties.Name="Громкость" />
+                                <Button DockPanel.Dock="Left" Style="{StaticResource Round}" ui:Look.Glyph="&#xE893;" ui:Look.GlyphSize="16" Command="{Binding NextCommand}" IsEnabled="{Binding HasNext}" AutomationProperties.Name="К следующему" ToolTip="Следующее (PageDown)" />
+                                <Slider DockPanel.Dock="Right" Width="86" Maximum="1" LargeChange="0.1" SmallChange="0.05" Value="{Binding Player.Volume}" Focusable="False" VerticalAlignment="Center" Margin="0,0,10,0" AutomationProperties.Name="Громкость" />
                                 <Button DockPanel.Dock="Right" Command="{Binding Player.MuteCommand}">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource Round}">
@@ -148,6 +155,22 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
+                                <Button DockPanel.Dock="Right" Command="{Binding Player.TurnRepeatCommand}" ToolTip="{Binding Player.RepeatHint}" AutomationProperties.Name="Повтор" AutomationProperties.HelpText="{Binding Player.RepeatHint}">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource Round}">
+                                            <Setter Property="ui:Look.Glyph" Value="&#xE8EE;" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Player.Repeat}" Value="Off">
+                                                    <Setter Property="Foreground" Value="#73FFFFFF" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Player.Repeat}" Value="One">
+                                                    <Setter Property="ui:Look.Glyph" Value="&#xE8ED;" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Foreground="#E6FFFFFF" ui:Look.Hover="#29FFFFFF" ui:Look.Pressed="#3DFFFFFF" Focusable="False" MinWidth="44" Padding="6,0" Content="{Binding Player.SpeedText}" Command="{Binding Player.TurnSpeedCommand}" VerticalAlignment="Center" AutomationProperties.Name="Скорость" ToolTip="Скорость" />
                                 <TextBlock DockPanel.Dock="Right" Text="{Binding Player.Time}" Foreground="#E6FFFFFF" FontSize="13.5" VerticalAlignment="Center" Margin="12,0,6,0" MinWidth="82" TextAlignment="Center" />
                                 <Slider Maximum="{Binding Player.Length}" Value="{Binding Player.Place}" LargeChange="10" SmallChange="5" Focusable="False" VerticalAlignment="Center" Margin="8,0,0,0" AutomationProperties.Name="Перемотка" />
                             </DockPanel>

@@ -1,6 +1,10 @@
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MediaSafe.Crypto;
+using MediaSafe.Media;
 using MediaSafe.Telegram;
 
 namespace MediaSafe.Ui;
@@ -76,23 +80,102 @@ public sealed class NoteModel(string title, string text) : DialogModel
     public string Text { get; } = text;
 }
 
-/// <summary>Название категории: новой или прежней.</summary>
-public sealed partial class CategoryNameModel : DialogModel
+/// <summary>Какой пользователь хочет видеть категорию.</summary>
+/// <param name="Name">Название.</param>
+/// <param name="Icon">Эмодзи. Null — первая буква названия.</param>
+/// <param name="Picture">Своя картинка. Пустая — убрать, null — оставить прежнюю.</param>
+public sealed record CategoryLook(string Name, string? Icon, byte[]? Picture);
+
+/// <summary>Название и значок категории: новой или прежней.</summary>
+public sealed partial class CategoryModel : DialogModel
 {
+    private const int PictureSide = 256;
+
     private readonly string before;
     private readonly IReadOnlyCollection<string> taken;
-    private readonly Action<string> save;
+    private readonly Func<CategoryLook, Task> save;
+    private string? icon;
+    private byte[]? picture;
 
     [ObservableProperty] private string name;
 
-    public CategoryNameModel(string title, string accept, string before, IReadOnlyCollection<string> taken, Action<string> save)
+    /// <param name="title">Заголовок окошка.</param>
+    /// <param name="accept">Надпись на кнопке.</param>
+    /// <param name="known">Прежняя категория. Null, если она новая.</param>
+    /// <param name="emblem">Её нынешний значок.</param>
+    /// <param name="taken">Занятые названия.</param>
+    /// <param name="save">Сохранить.</param>
+    public CategoryModel(string title, string accept, Vault.CategoryCard? known, Emblem? emblem, IReadOnlyCollection<string> taken, Func<CategoryLook, Task> save)
     {
-        (Title, Accept, this.before, this.taken, this.save) = (title, accept, before, taken, save);
-        name = before;
+        (Title, Accept, before, this.taken, this.save) = (title, accept, known?.Name ?? "", taken, save);
+        (name, icon) = (before, known?.Icon);
+        Emblem = new Emblem(emblem?.Fill ?? Glyphs.Circle(0)) { Picture = emblem?.Picture };
+        Describe();
     }
 
     public string Title { get; }
     public string Accept { get; }
+
+    /// <summary>Как значок будет выглядеть.</summary>
+    public Emblem Emblem { get; }
+
+    public IReadOnlyList<string> Icons { get; } =
+    [
+        "🦊", "🐶", "🐱", "🐻", "🐰", "🐦", "🐟", "🐝", "🌲", "🌸", "🍁", "❄", "☀", "🌙", "⭐", "🔥",
+        "❤", "🎁", "🎂", "🎉", "🎵", "🎬", "📷", "🎮", "📁", "📄", "📚", "✏", "💼", "🔧", "🏠", "🚗",
+        "✈", "⛵", "🏔", "🏖", "⛪", "✝", "🕯", "🌹", "⚽", "🎨", "👶", "👪", "👤", "💰", "🔑", "🔒",
+    ];
+
+    partial void OnNameChanged(string value) => Describe();
+
+    private void Describe()
+    {
+        Emblem.Sign = icon ?? Glyphs.Initial(Name.Trim().Length == 0 ? "?" : Name);
+        Emblem.IsOwn = icon is not null || Emblem.Picture is not null;
+    }
+
+    [RelayCommand]
+    private void PickIcon(string sign)
+    {
+        (icon, picture, Emblem.Picture) = (sign, [], null);
+        Describe();
+    }
+
+    /// <summary>Возвращает первую букву названия.</summary>
+    [RelayCommand]
+    private void ClearIcon()
+    {
+        (icon, picture, Emblem.Picture) = (null, [], null);
+        Describe();
+    }
+
+    [RelayCommand]
+    private void PickPicture()
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog { Title = "Картинка для категории", Filter = "Картинки|*.jpg;*.jpeg;*.png;*.webp;*.heic;*.bmp;*.gif|Все файлы|*.*" };
+        if (dialog.ShowDialog() == true) TakePicture(dialog.FileName);
+    }
+
+    /// <summary>Берёт середину картинки: на кружке видна только она.</summary>
+    public void TakePicture(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var whole = Photos.Open(file, PictureSide * 3);
+            var side = Math.Min(whole.PixelWidth, whole.PixelHeight);
+            var square = new CroppedBitmap(whole, new Int32Rect((whole.PixelWidth - side) / 2, (whole.PixelHeight - side) / 2, side, side));
+            var scale = Math.Min(1.0, (double)PictureSide / side);
+            picture = Photos.ToJpeg(new TransformedBitmap(square, new ScaleTransform(scale, scale)), quality: 86);
+            Emblem.Picture = Photos.Thumb(picture, 0);
+            Error = "";
+            Describe();
+        }
+        catch (Exception e) when (e is PhotoUnreadableException or IOException or UnauthorizedAccessException)
+        {
+            Error = "Эту картинку открыть не получилось. Попробуйте другую, лучше JPG или PNG.";
+        }
+    }
 
     [RelayCommand]
     private async Task Save()
@@ -100,11 +183,7 @@ public sealed partial class CategoryNameModel : DialogModel
         var wanted = Name.Trim();
         if (wanted.Length == 0) Error = "Напишите название.";
         else if (wanted != before && taken.Any(known => string.Equals(known, wanted, StringComparison.CurrentCultureIgnoreCase))) Error = $"Категория «{wanted}» уже есть.";
-        else if (await Try(() =>
-        {
-            if (wanted != before) save(wanted);
-            return Task.CompletedTask;
-        })) Close();
+        else if (await Try(() => save(new CategoryLook(wanted, icon, picture)))) Close();
     }
 }
 

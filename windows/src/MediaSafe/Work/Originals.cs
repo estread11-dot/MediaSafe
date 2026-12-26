@@ -17,8 +17,7 @@ public sealed class Originals(KeyStore keys, Catalog catalog, Outbox outbox, Cac
         var key = keys.Key ?? throw new InvalidOperationException("Архив заперт");
         var sources = Enumerable.Range(0, item.Parts).Select(part =>
         {
-            var plain = part < item.Parts - 1 ? item.Part : item.Size - item.Part * (item.Parts - 1);
-            return (ISegmentSource)new Part(DocName.Data(item.Id, part), SealedFormat.SealedLength(plain), name => catalog.Find(chatId)?.Files.GetValueOrDefault(name.ToString()) ?? 0, chatId, outbox, cache, depot);
+            return (ISegmentSource)new Part(DocName.Data(item.Id, part), SealedSize(item, part), name => catalog.Find(chatId)?.Files.GetValueOrDefault(name.ToString()) ?? 0, chatId, outbox, cache, depot);
         }).ToList();
         var content = key.For(KeyPurpose.Content);
         try
@@ -30,6 +29,11 @@ public sealed class Originals(KeyStore keys, Catalog catalog, Outbox outbox, Cac
             System.Security.Cryptography.CryptographicOperations.ZeroMemory(content);
         }
     }
+
+    /// <summary>Оригинал уже на этом компьютере: скачивать ничего не придётся.</summary>
+    public bool IsHere(ItemCard item) => Enumerable.Range(0, item.Parts).All(part => outbox.Find(DocName.Data(item.Id, part)) is not null || cache.Has(DocName.Data(item.Id, part), SealedSize(item, part)));
+
+    private static long SealedSize(ItemCard item, int part) => SealedFormat.SealedLength(part < item.Parts - 1 ? item.Part : item.Size - item.Part * (item.Parts - 1));
 
     private sealed class Part(DocName name, long length, Func<DocName, long> messageOf, long chatId, Outbox outbox, Cache cache, IDepot depot) : ISegmentSource, IDisposable
     {

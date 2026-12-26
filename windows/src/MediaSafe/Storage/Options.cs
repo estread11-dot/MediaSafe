@@ -27,6 +27,28 @@ public enum ShelfView
     List,
 }
 
+/// <summary>Видео в ленте.</summary>
+public enum FeedVideo
+{
+    /// <summary>Играют сами, если они не тяжёлые или уже скачаны.</summary>
+    Small,
+
+    /// <summary>Видна только картинка. Само видео скачивается, когда по нему щёлкнут.</summary>
+    Picture,
+}
+
+/// <summary>Что делать, когда запись доиграла.</summary>
+public enum Repeat
+{
+    Off,
+
+    /// <summary>Играть эту же запись по кругу.</summary>
+    One,
+
+    /// <summary>Включать следующую, а после последней первую.</summary>
+    All,
+}
+
 /// <summary>
 /// Настройки, в которых нет ничего секретного. Группы, названия и ключи сюда не попадают.
 ///
@@ -51,6 +73,10 @@ public sealed record Options
 
     /// <summary>Громкость плеера, от нуля до единицы.</summary>
     public double Volume { get; set; } = 0.8;
+
+    public FeedVideo FeedVideo { get; set; }
+    public Repeat VideoRepeat { get; set; }
+    public Repeat MusicRepeat { get; set; }
 
     /// <summary>Пользователь подтвердил, что сохранил ключ восстановления в надёжном месте.</summary>
     public bool KeySaved { get; set; }

@@ -7,9 +7,11 @@ using MediaSafe.Storage;
 
 namespace MediaSafe.Ui;
 
-/// <summary>Видео или звук в просмотрщике: пауза, перемотка, громкость.</summary>
+/// <summary>Видео или звук: пауза, перемотка, громкость, скорость и повтор.</summary>
 public sealed partial class PlayerModel : ObservableObject, IDisposable
 {
+    private static readonly double[] Speeds = [1, 1.25, 1.5, 2, 0.5];
+
     /// <summary>Пока ползунок тащат, не перематываем на каждое движение: каждая перемотка требует новых данных.</summary>
     private static readonly TimeSpan SeekPause = TimeSpan.FromMilliseconds(160);
 
@@ -18,6 +20,7 @@ public sealed partial class PlayerModel : ObservableObject, IDisposable
     private readonly DispatcherTimer timer;
     private double? wanted;
     private DateTime seekAt;
+    private bool hasFinished;
 
     [ObservableProperty] private double length;
     [ObservableProperty] private string time = "";
@@ -26,13 +29,17 @@ public sealed partial class PlayerModel : ObservableObject, IDisposable
     [ObservableProperty] private string error = "";
     [ObservableProperty] private bool isMuted;
 
-    public PlayerModel(SealedReader reader, string mime, bool isVideo, OptionsStore options)
+    public PlayerModel(SealedReader reader, string mime, bool isVideo, OptionsStore options, TimeSpan start = default)
     {
         (this.reader, this.options, IsVideo) = (reader, options, isVideo);
-        Player = new Playback(reader, mime) { Volume = options.Current.Volume };
+        Player = new Playback(reader, mime) { Volume = options.Current.Volume, IsLooping = Repeat == Repeat.One };
+        if (start > TimeSpan.Zero) Player.StartAt(start);
         timer = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Normal, (_, _) => Refresh(), Dispatcher.CurrentDispatcher);
         Player.Play();
     }
+
+    /// <summary>Запись доиграла до конца. Когда включён повтор по кругу, этого не бывает.</summary>
+    public event Action? Finished;
 
     public Playback Player { get; }
     public bool IsVideo { get; }
@@ -60,6 +67,32 @@ public sealed partial class PlayerModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>Что делать, когда запись кончится. У видео и у музыки это помнится отдельно.</summary>
+    public Repeat Repeat
+    {
+        get => IsVideo ? options.Current.VideoRepeat : options.Current.MusicRepeat;
+        set
+        {
+            options.Update(known => IsVideo ? known with { VideoRepeat = value } : known with { MusicRepeat = value });
+            Player.IsLooping = value == Repeat.One;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(RepeatHint));
+        }
+    }
+
+    public string RepeatHint => (IsVideo, Repeat) switch
+    {
+        (true, Repeat.One) => "По кругу играет это видео",
+        (true, Repeat.All) => "Дальше само включится следующее видео",
+        (true, _) => "Повтор выключен: видео остановится в конце",
+        (false, Repeat.One) => "По кругу играет эта песня",
+        (false, Repeat.All) => "По кругу играют все песни",
+        _ => "Песни играют подряд до последней",
+    };
+
+    public double Speed => Player.Speed;
+    public string SpeedText => $"{Player.Speed:0.##}×";
+
     /// <summary>Запись и правда идёт, а не ждёт данных из сети.</summary>
     public bool IsMoving => Player.State == PlaybackState.Playing;
 
@@ -77,6 +110,18 @@ public sealed partial class PlayerModel : ObservableObject, IDisposable
     [RelayCommand]
     private void Mute() => IsMuted = Player.IsMuted = !Player.IsMuted;
 
+    /// <summary>Выключен, одна запись по кругу, все подряд.</summary>
+    [RelayCommand]
+    private void TurnRepeat() => Repeat = (Repeat)(((int)Repeat + 1) % 3);
+
+    [RelayCommand]
+    private void TurnSpeed()
+    {
+        Player.Speed = Speeds[(Array.IndexOf(Speeds, Player.Speed) + 1) % Speeds.Length];
+        OnPropertyChanged(nameof(Speed));
+        OnPropertyChanged(nameof(SpeedText));
+    }
+
     public void Jump(double seconds) => Place = Place + seconds;
 
     private void Refresh()
@@ -92,6 +137,12 @@ public sealed partial class PlayerModel : ObservableObject, IDisposable
         IsWaiting = state is PlaybackState.Opening or PlaybackState.Waiting;
         if (state == PlaybackState.Failed && Error.Length == 0) Error = Explain();
         Describe();
+        if (state != PlaybackState.Ended) hasFinished = false;
+        else if (!hasFinished)
+        {
+            hasFinished = true;
+            Finished?.Invoke();
+        }
     }
 
     /// <summary>Виноват сам файл, связь или то, что Windows не знает такого вида записи.</summary>

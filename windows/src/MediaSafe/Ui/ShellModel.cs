@@ -55,6 +55,9 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     [ObservableProperty] private PaperView? paper;
     [ObservableProperty] private ViewerModel? viewer;
 
+    /// <summary>Музыка в полоске наверху. Null, если ничего не играет.</summary>
+    [ObservableProperty] private MusicModel? music;
+
     /// <param name="engine">Программа без окна.</param>
     /// <param name="themes">Светлая или тёмная тема.</param>
     /// <param name="ask">Показать окошко.</param>
@@ -64,10 +67,15 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         (this.engine, this.themes, this.ask, this.tell) = (engine, themes, ask, tell);
         loader = new ThumbLoader(engine);
         Status = new StatusModel(engine);
+        Videos = new FeedVideos(engine);
         Refresh();
     }
 
     public StatusModel Status { get; }
+
+    /// <summary>Видео, которые играют прямо в ленте.</summary>
+    public FeedVideos Videos { get; }
+
     public ObservableCollection<PlaceRow> Places { get; } = [];
 
     /// <summary>Лента. Видна, если не выбран другой вид и ничего не ищут.</summary>
@@ -371,6 +379,8 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         closing.Cancel();
         CloseViewer();
+        Videos.Pause(true);
+        StopMusic();
         loader.Close();
         PaperPainter.Forget();
         Feed.Clear();
@@ -413,21 +423,23 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         IsDrawerOpen = false;
         if ((row ?? Place)?.ChatId is not { } chatId || engine.Catalog.Find(chatId) is not { } archive) return;
-        ask(new CategoryNameModel("Новая категория", "Создать", "", [.. archive.LiveCategories.Select(known => known.Name)], name =>
+        ask(new CategoryModel("Новая категория", "Создать", null, null, [.. archive.LiveCategories.Select(known => known.Name)], look =>
         {
-            var id = engine.AddCategory(chatId, name);
+            var id = engine.AddCategory(chatId, look.Name, look.Icon, look.Picture);
             collapsed.Remove(chatId);
             Refresh();
             Place = Places.OfType<CategoryRow>().FirstOrDefault(known => known.ChatId == chatId && known.Id == id) ?? Place;
+            return Task.CompletedTask;
         }));
     }
 
+    /// <summary>Название и значок категории.</summary>
     [RelayCommand]
-    private void RenameCategory(CategoryRow row)
+    private void ChangeCategory(CategoryRow row)
     {
-        if (engine.Catalog.Find(row.ChatId) is not { } archive) return;
-        ask(new CategoryNameModel("Переименовать категорию", "Сохранить", row.Title, [.. archive.LiveCategories.Select(known => known.Name)],
-            name => engine.ChangeCategory(row.ChatId, row.Id, card => card with { Name = name }).Watch("Категория")));
+        if (engine.Catalog.Find(row.ChatId) is not { } archive || !archive.Categories.TryGetValue(row.Id, out var held)) return;
+        ask(new CategoryModel("Категория", "Сохранить", held.Card, row.Emblem, [.. archive.LiveCategories.Select(known => known.Name)],
+            look => engine.ChangeCategory(row.ChatId, row.Id, card => card with { Name = look.Name, Icon = look.Icon }, look.Picture)));
     }
 
     [RelayCommand]
@@ -530,13 +542,59 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         if (IsPicking) TogglePicked(item);
         else if (!item.IsMedia) Edit(item);
-        else Viewer = new ViewerModel(engine, this, [.. shown.Where(known => known.IsMedia)], item);
+        else if (item.Card.Type == ItemType.Audio) Listen(item);
+        else
+        {
+            var place = Videos.PlaceOf(item);
+            Videos.Pause(true);
+            if (item.Card.Type == ItemType.Video) Music?.Hold(true);
+            Viewer = new ViewerModel(engine, this, [.. shown.Where(known => known.Card.Type is ItemType.Photo or ItemType.Video)], item, place);
+        }
     }
 
     public void CloseViewer()
     {
-        Viewer?.Dispose();
+        if (Viewer is null) return;
+        Viewer.Dispose();
         Viewer = null;
+        Videos.Pause(false);
+        Music?.Hold(false);
+        // Лента посмотрит, какие видео снова на виду.
+        OnPropertyChanged(nameof(Videos));
+    }
+
+    public void LeaveVideo(ItemModel item, TimeSpan place) => Videos.Remember(item, place);
+
+    /// <summary>Окно свернули или снова открыли: пока его не видно, видео в ленте стоят.</summary>
+    public void Watch(bool isWatched)
+    {
+        Videos.Pause(!isWatched || Viewer is not null);
+        OnPropertyChanged(nameof(Videos));
+    }
+
+    /// <summary>Нажатие на песню включает её, а на ту, что уже играет, ставит на паузу.</summary>
+    private void Listen(ItemModel item)
+    {
+        if (Music?.Item == item)
+        {
+            Music.Toggle();
+            return;
+        }
+        StopMusic();
+        if (item.State == ItemState.Missing)
+        {
+            ask(new NoteModel("Этой записи пока нет", "Файла ещё нет в Telegram. Возможно, другое устройство не закончило отправку."));
+            return;
+        }
+        var music = new MusicModel(engine, [.. shown.Where(known => known.Card.Type == ItemType.Audio && known.State != ItemState.Missing)], item);
+        music.Closed += () => Music = null;
+        Music = music;
+    }
+
+    private void StopMusic()
+    {
+        Music?.Dispose();
+        Music = null;
     }
 
     [RelayCommand]

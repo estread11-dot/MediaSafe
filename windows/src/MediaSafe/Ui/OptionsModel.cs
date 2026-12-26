@@ -74,6 +74,19 @@ public sealed partial class OptionsModel : DialogModel
         set => engine.Options.Update(options => options with { HideOnShots = value });
     }
 
+    /// <summary>Видео в ленте играют сами. Иначе видна только картинка, а само видео скачивается по щелчку.</summary>
+    public bool PlaysInFeed
+    {
+        get => engine.Options.Current.FeedVideo == FeedVideo.Small;
+        set => engine.Options.Update(options => options with { FeedVideo = value ? FeedVideo.Small : FeedVideo.Picture });
+    }
+
+    public bool ShowsPictures
+    {
+        get => !PlaysInFeed;
+        set => PlaysInFeed = !value;
+    }
+
     private static IReadOnlyList<T> With<T, TKey>(List<T> choices, T current, Func<T, TKey> key)
     {
         if (!choices.Any(choice => Equals(key(choice), key(current)))) choices.Add(current);

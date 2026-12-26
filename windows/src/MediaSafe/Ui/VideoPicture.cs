@@ -12,6 +12,9 @@ public sealed class VideoPicture : FrameworkElement
     public static readonly DependencyProperty PlayerProperty = DependencyProperty.Register(nameof(Player), typeof(Playback), typeof(VideoPicture),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, (place, change) => ((VideoPicture)place).OnPlayer((Playback?)change.OldValue, (Playback?)change.NewValue)));
 
+    /// <summary>Закрывать всё место, обрезая лишнее, как миниатюра. Иначе видео видно целиком, а вокруг него поля.</summary>
+    public bool Covers { get; set; }
+
     private WriteableBitmap? frame;
     private int waiting;
 
@@ -61,10 +64,14 @@ public sealed class VideoPicture : FrameworkElement
 
     private Rect Place(Playback player)
     {
-        var fit = Math.Min(ActualWidth / player.Width, ActualHeight / player.Height);
+        var (across, down) = (ActualWidth / player.Width, ActualHeight / player.Height);
+        var fit = Covers ? Math.Max(across, down) : Math.Min(across, down);
         var size = new Size(player.Width * fit, player.Height * fit);
         return new Rect(new Point((ActualWidth - size.Width) / 2, (ActualHeight - size.Height) / 2), size);
     }
+
+    /// <summary>Попали в само видео, а не в поля вокруг него.</summary>
+    public bool Holds(Point point) => Player is { Width: > 0, Height: > 0 } player && Place(player).Contains(point);
 
     protected override void OnRenderSizeChanged(SizeChangedInfo change)
     {
@@ -79,6 +86,8 @@ public sealed class VideoPicture : FrameworkElement
         drawing.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
         if (frame is null || Player is not { Width: > 0 } player) return;
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
+        if (Covers) drawing.PushClip(new RectangleGeometry(new Rect(RenderSize)));
         drawing.DrawImage(frame, Place(player));
+        if (Covers) drawing.Pop();
     }
 }

@@ -25,28 +25,32 @@ public sealed partial class ViewerModel : ObservableObject
     private CancellationTokenSource turn = new();
     private bool isClosed, isDamaged;
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(Title), nameof(When), nameof(Place), nameof(IsSound))] private ItemModel item = null!;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(Title), nameof(When), nameof(Place))] private ItemModel item = null!;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Shown))] private BitmapSource? photo;
     [ObservableProperty] private PlayerModel? player;
     [ObservableProperty] private bool isLoading;
     [ObservableProperty] private string error = "";
     [ObservableProperty] private bool isFull;
 
-    public ViewerModel(Engine engine, IViewerHost host, IReadOnlyList<ItemModel> list, ItemModel start)
+    /// <param name="engine">Программа без окна.</param>
+    /// <param name="host">Главное окно.</param>
+    /// <param name="list">Что листать.</param>
+    /// <param name="start">С чего начать.</param>
+    /// <param name="place">С какого места продолжить видео: в ленте оно уже шло.</param>
+    public ViewerModel(Engine engine, IViewerHost host, IReadOnlyList<ItemModel> list, ItemModel start, TimeSpan place = default)
     {
         (this.engine, this.host, this.list) = (engine, host, [.. list]);
-        Go(start);
+        Go(start, place);
     }
 
     public string Title => Item.Name;
     public string When => Words.When(Item.Card.Created, engine.Account.ServerNow);
     public string Place => list.Count > 1 ? $"{list.IndexOf(Item) + 1} из {list.Count}" : "";
-    public bool IsSound => Item.Card.Type == ItemType.Audio;
     public bool HasPrevious => list.IndexOf(Item) > 0;
     public bool HasNext => list.IndexOf(Item) is >= 0 and var at && at < list.Count - 1;
 
     /// <summary>Пока снимок скачивается, на его месте видна миниатюра. Вместо повреждённого она только сбивала бы с толку.</summary>
-    public BitmapSource? Shown => Photo ?? (isDamaged || Item.Card.Type == ItemType.Audio ? null : Item.Picture);
+    public BitmapSource? Shown => Photo ?? (isDamaged ? null : Item.Picture);
 
     [RelayCommand]
     private void Previous()
@@ -92,29 +96,50 @@ public sealed partial class ViewerModel : ObservableObject
     {
         isClosed = true;
         turn.Cancel();
-        Player?.Dispose();
-        (Player, Photo) = (null, null);
+        LeavePlayer();
+        Photo = null;
         ready.Clear();
     }
 
-    private void Go(ItemModel next)
+    private void LeavePlayer()
+    {
+        if (Player is not { } player) return;
+        Player = null;
+        player.Finished -= OnFinished;
+        host.LeaveVideo(Item, player.Player.IsOpened && player.Player.State != PlaybackState.Ended ? player.Player.Position : TimeSpan.Zero);
+        player.Dispose();
+    }
+
+    /// <summary>Видео доиграло. Если так выбрано, само включается следующее, а после последнего первое.</summary>
+    private void OnFinished()
+    {
+        if (Player?.Repeat != Repeat.All) return;
+        var videos = list.Where(known => known.Card.Type == ItemType.Video && known.State != ItemState.Missing).ToList();
+        if (videos.Count > 0) Go(videos[(videos.IndexOf(Item) + 1) % videos.Count]);
+    }
+
+    private void Go(ItemModel next, TimeSpan place = default)
     {
         turn.Cancel();
         turn = new CancellationTokenSource();
-        Player?.Dispose();
-        (Player, Photo, Error, IsLoading, isDamaged) = (null, null, "", false, false);
+        LeavePlayer();
+        (Photo, Error, IsLoading, isDamaged) = (null, "", false, false);
         Item = next;
         OnPropertyChanged(nameof(HasPrevious));
         OnPropertyChanged(nameof(HasNext));
         OnPropertyChanged(nameof(Shown));
         if (next.Card.Type == ItemType.Photo) ShowPhoto(next, turn.Token).Watch("Просмотр снимка");
-        else Play(next);
+        else Play(next, place);
     }
 
-    private void Play(ItemModel next)
+    private void Play(ItemModel next, TimeSpan place)
     {
         if (next.State == ItemState.Missing) Error = "Этого файла пока нет в Telegram. Возможно, другое устройство ещё не закончило отправку.";
-        else Player = new PlayerModel(engine.Originals.Open(next.ChatId, next.Card), next.Card.Mime, next.Card.Type == ItemType.Video, engine.Options);
+        else
+        {
+            Player = new PlayerModel(engine.Originals.Open(next.ChatId, next.Card), next.Card.Mime, isVideo: true, engine.Options, place);
+            Player.Finished += OnFinished;
+        }
     }
 
     private async Task ShowPhoto(ItemModel next, CancellationToken stop)
@@ -194,6 +219,9 @@ public sealed partial class ViewerModel : ObservableObject
 public interface IViewerHost
 {
     void CloseViewer();
+
+    /// <summary>Видео перестали смотреть на этом месте.</summary>
+    void LeaveVideo(ItemModel item, TimeSpan place);
     void Save(IReadOnlyList<ItemModel> items);
     void Edit(ItemModel item);
     void Delete(IReadOnlyList<ItemModel> items);
