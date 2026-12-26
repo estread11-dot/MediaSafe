@@ -12,6 +12,7 @@ import com.mediasafe.app.vault.CategoryCard
 import com.mediasafe.app.vault.DocName
 import com.mediasafe.app.vault.ItemCard
 import com.mediasafe.app.vault.ItemType
+import com.mediasafe.app.vault.ReserveCard
 import com.mediasafe.app.vault.here
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -100,7 +101,7 @@ class Packer(
             val isWhole = size >= source.size || read == before
             if (isWhole && parts(size) == parts) return SealedItem(
                 ItemCard(
-                    id = id, at = serverNow().here(), name = source.name, type = facts.type, mime = facts.mime, size = size, parts = parts, part = partSize,
+                    id = id, at = serverNow().here(), added = serverNow().here(), name = source.name, type = facts.type, mime = facts.mime, size = size, parts = parts, part = partSize,
                     created = facts.taken ?: source.modified ?: serverNow().here(), width = facts.width, height = facts.height, seconds = facts.seconds, print = print, thumb = facts.thumb.size,
                 ),
                 facts.thumb,
@@ -170,7 +171,7 @@ class Packer(
     fun post(key: ArchiveKey, chatId: Long, sealed: SealedItem, draft: Draft, place: File): ItemCard {
         val card = DocName.card(DocName.newId())
         val now = serverNow()
-        val item = sealed.item.copy(at = now.here(), name = draft.name, category = draft.category, comment = draft.comment, created = draft.created ?: sealed.item.created)
+        val item = sealed.item.copy(at = now.here(), added = now.here(), name = draft.name, category = draft.category, comment = draft.comment, created = draft.created ?: sealed.item.created)
         val parts = (0 until item.parts).map { part ->
             val name = DocName.data(item.id, part).toString()
             ShipmentFile(name, File(place, name).length().also { if (it == 0L) throw IOException("lost") })
@@ -211,8 +212,10 @@ class Packer(
             val now = serverNow()
             val known = catalog.find(chatId)
             val next = when (card) {
-                is ItemCard -> card.copy(rev = (known?.items?.get(card.id)?.card?.rev ?: 0) + 1, at = now.here(), thumb = thumb.size)
-                is CategoryCard -> card.copy(rev = (known?.categories?.get(card.id)?.card?.rev ?: 0) + 1, at = now.here())
+                // День добавления от правки меняться не должен, даже если прежняя карточка его не хранила.
+                is ItemCard -> card.copy(rev = (known?.items?.get(card.id)?.card?.rev ?: 0) + 1, at = now.here(), added = card.addedAt, thumb = thumb.size)
+                is CategoryCard -> card.copy(rev = (known?.categories?.get(card.id)?.card?.rev ?: 0) + 1, at = now.here(), thumb = thumb.size)
+                is ReserveCard -> card.copy(rev = (known?.reserve?.card?.rev ?: 0) + 1, at = now.here())
             }
             val place = outbox.draft(name.id)
             outbox.accept(Shipment(name.id, chatId, now.toEpochMilli(), listOf(write(place, name, next, thumb, key)), about = next.id))

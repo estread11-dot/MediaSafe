@@ -71,7 +71,12 @@ class Uploader(private val outbox: Outbox, private val account: Account, private
 
     init {
         // Материал удалили, пока он уходил. Досылать гигабайты, чтобы тут же их стереть, незачем.
-        outbox.onRemoved { id -> flight?.takeIf { it.first == id }?.second?.value = false }
+        outbox.onRemoved(::drop)
+        outbox.onMoved(::drop)
+    }
+
+    private fun drop(id: String) {
+        flight?.takeIf { it.first == id }?.second?.value = false
     }
 
     val view: StateFlow<UploadView> = _view.asStateFlow()
@@ -152,7 +157,8 @@ class Uploader(private val outbox: Outbox, private val account: Account, private
             } else {
                 if (!file.tried) {
                     file = file.copy(tried = true)
-                    shipment = shipment.replacing(i, file).also(outbox::update)
+                    shipment = shipment.replacing(i, file)
+                    if (!outbox.update(shipment)) return
                 }
                 when (val answer = send(shipment, file, ::progress)) {
                     SendResult.Dropped -> return
@@ -180,7 +186,7 @@ class Uploader(private val outbox: Outbox, private val account: Account, private
         flight = shipment.id to wanted
         try {
             // Удалить могли и за миг до этого.
-            if (outbox.items.none { it.id == shipment.id }) return SendResult.Dropped
+            if (outbox.items.none { it.id == shipment.id && it.chatId == shipment.chatId }) return SendResult.Dropped
             return depot.send(shipment.chatId, outbox.fileOf(shipment, file), wanted, progress)
         } finally {
             flight = null

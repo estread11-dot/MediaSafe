@@ -41,6 +41,13 @@ data class StoredFile(val name: DocName, val messageId: Long, val size: Long, va
  */
 class StoredPage(val files: List<StoredFile>, val newest: Long, val next: Long)
 
+/**
+ * Что скопировалось из одной группы в другую.
+ *
+ * @param error почему не всё. Null, если дошло всё, что ещё было на месте.
+ */
+class CopyResult(val files: List<StoredFile>, val error: TdError?)
+
 /** Чем закончилась отправка. */
 sealed interface SendResult {
     /** Telegram подтвердил: сообщение с файлом есть в группе. */
@@ -295,6 +302,82 @@ class Depot(private val td: TdClient, private val account: Account, private val 
         }
     }
 
+    /**
+     * Копирует сообщения с файлами в другую группу. Это делает сам Telegram, заново ничего не загружается.
+     *
+     * @param messages не больше ста.
+     */
+    suspend fun copy(from: Long, messages: Collection<Long>, to: Long): CopyResult {
+        meet(from)
+        meet(to)
+        // Копировать библиотека умеет только сообщения, которые уже видела, и только по порядку.
+        val known = td.call("getMessages") {
+            put("chat_id", from)
+            putJsonArray("message_ids") { messages.sorted().forEach { add(it) } }
+        }
+        val ready = known.list("messages").filter { fileOf(it) != null }.map { it.long("id") }.sorted()
+        if (ready.isEmpty()) return CopyResult(emptyList(), null)
+        val answer = td.call("forwardMessages") {
+            put("chat_id", to)
+            put("from_chat_id", from)
+            putJsonArray("message_ids") { ready.forEach { add(it) } }
+            putTyped("options", "messageSendOptions") { put("disable_notification", true) }
+            put("send_copy", true)
+            put("remove_caption", true)
+        }
+        val copied = ArrayList<StoredFile>()
+        var error: TdError? = null
+        for (message in answer.list("messages")) {
+            if (message.isOnServer) {
+                stored(message)?.let(copied::add)
+                continue
+            }
+            val outcome = settled(to to message.long("id"))
+            if (outcome == null) {
+                // Чем кончилось, неизвестно. Покажет сама группа, когда её просмотрят снова.
+                error = error ?: TdError(0, "Нет ответа")
+                break
+            }
+            if (outcome.error != null) error = error ?: outcome.error else outcome.message?.let(::stored)?.let(copied::add)
+        }
+        return CopyResult(copied, error)
+    }
+
+    /** Ждёт, пока Telegram подтвердит сообщение. Null, если не дождались. */
+    private suspend fun settled(place: Pair<Long, Long>): Outcome? {
+        val end = System.nanoTime() + COPY_NANOS
+        while (true) {
+            val signal = news.value
+            outcomes.remove(place)?.let { return it }
+            val left = (end - System.nanoTime()) / 1_000_000
+            if (account.state.value !is SignIn.Ready || left <= 0) return null
+            withTimeoutOrNull(left) { news.first { it != signal } }
+        }
+    }
+
+    /** Скачивает небольшой файл целиком: логотип группы или рисунок обоев. Копия, которую оставила себе библиотека, тут же стирается. */
+    suspend fun download(fileId: Long): ByteArray {
+        val file = td.call("downloadFile") {
+            put("file_id", fileId)
+            put("priority", 1)
+            put("offset", 0)
+            put("limit", 0)
+            put("synchronous", true)
+        }
+        if (file.obj("local")?.bool("is_downloading_completed") != true) throw TdError(0, "Файл не скачался")
+        val content = td.call("readFilePart") {
+            put("file_id", fileId)
+            put("offset", 0)
+            put("count", 0)
+        }
+        try {
+            td.call("deleteFile") { put("file_id", fileId) }
+        } catch (_: TdError) {
+            // Копию сотрёт общая уборка.
+        }
+        return Base64.getDecoder().decode(content.string("data"))
+    }
+
     private suspend fun fileIn(chatId: Long, messageId: Long): InCloud {
         files[chatId to messageId]?.let { return it }
         meet(chatId)
@@ -319,5 +402,8 @@ class Depot(private val td: TdClient, private val account: Account, private val 
     private companion object {
         /** Часы телефона могут врать на несколько минут. */
         val CLOCK_SLACK: Duration = Duration.ofMinutes(10)
+
+        /** Копия внутри Telegram появляется за секунду. Дольше ждать стоит, только если пропала связь. */
+        const val COPY_NANOS = 60_000_000_000L
     }
 }

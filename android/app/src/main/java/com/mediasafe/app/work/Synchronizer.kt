@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 /** Как идёт чтение архива. */
@@ -43,6 +44,9 @@ class Synchronizer(private val catalog: Catalog, private val lock: ArchiveLock, 
      * устройства не должны их вернуть.
      */
     private val buried: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Лишние копии файлов: группа и сообщение, а значение — имя файла. */
+    private val doubles = ConcurrentHashMap<Pair<Long, Long>, String>()
 
     /** Удаления в выбранных группах, о которых стало известно при запертом архиве. */
     private val missed = ConcurrentHashMap<Long, Set<Long>>()
@@ -80,12 +84,24 @@ class Synchronizer(private val catalog: Catalog, private val lock: ArchiveLock, 
         _view.value = SyncView()
     }
 
+    /** Лишние копии этих файлов. */
+    fun doublesOf(chatId: Long, names: Set<String>): List<Long> = doubles.filter { (place, name) -> place.first == chatId && name in names }.map { it.key.second }
+
+    /** Файл удалённого материала: возвращать его нельзя. */
+    fun isBuried(name: String) = name in buried
+
     /** Файлы появились в группе: их отправило это приложение или другое устройство. */
-    fun note(chatId: Long, files: List<StoredFile>) {
+    fun note(chatId: Long, files: List<StoredFile>, during: Int? = null) {
         val (dead, alive) = files.partition { it.name.toString() in buried }
         if (dead.isNotEmpty()) returned(chatId, dead.map { it.messageId })
-        if (alive.isEmpty() || catalog.find(chatId) == null) return
-        catalog.change(chatId) { archive -> archive.copy(files = archive.files + alive.associate { it.name.toString() to it.messageId }) }
+        val known = catalog.find(chatId)?.files
+        if (alive.isEmpty() || known == null) return
+        // Два устройства могли вернуть из запасной группы одно и то же. Каждое считает настоящей копию, которая пришла
+        // раньше, а о второй помнит, чтобы при удалении материала не осталось и её.
+        for (file in alive) known[file.name.toString()]?.takeIf { it != file.messageId }?.let { twin -> doubles[chatId to maxOf(twin, file.messageId)] = file.name.toString() }
+        catalog.change(chatId, during) { archive ->
+            archive.copy(files = archive.files + alive.associate { file -> file.name.toString().let { it to minOf(archive.files[it] ?: file.messageId, file.messageId) } })
+        }
         val cards = alive.filter { it.name.isCard }.map { it.name.toString() }
         if (cards.isEmpty()) return
         unread.merge(chatId, cards.toSet()) { known, fresh -> known + fresh }
@@ -128,6 +144,9 @@ class Synchronizer(private val catalog: Catalog, private val lock: ArchiveLock, 
             val before = catalog.find(chatId) ?: return true
             _view.value = SyncView(busy = true, left = _view.value.left)
             val seen = HashSet<String>()
+            val arrived = HashMap<String, Instant>()
+            val places = HashMap<String, StoredFile>()
+            val extra = ArrayList<Long>()
             var newest = 0L
             var from = 0L
             while (true) {
@@ -135,18 +154,35 @@ class Synchronizer(private val catalog: Catalog, private val lock: ArchiveLock, 
                 // Страница, пришедшая после блокировки, никуда не попала. Считать группу просмотренной нельзя.
                 if (catalog.state.value == null || catalog.session != session) return false
                 newest = maxOf(newest, page.newest)
-                page.files.forEach { seen += it.name.toString() }
-                note(chatId, page.files.filter { it.name.toString() !in before.files })
+                for (file in page.files) {
+                    val name = file.name.toString()
+                    seen += name
+                    if (!file.name.isCard && file.name.part == 0) arrived[file.name.id] = file.date
+                    // Лишнюю копию при удалении материала никто бы не вспомнил, поэтому остаётся одна: та, что пришла раньше.
+                    val twin = places[name]
+                    if (twin != null && twin.size == file.size) extra += maxOf(twin.messageId, file.messageId)
+                    if (twin == null || file.messageId < twin.messageId) places[name] = file
+                }
+                note(chatId, page.files.filter { it.name.toString() !in before.files }, session)
                 if (page.next == 0L) break
                 val oldest = page.files.minOfOrNull { it.messageId } ?: page.next
                 from = page.next
                 // Дошли до знакомого места. Если дальше всё уже просмотрено, на этом можно закончить.
                 if (!whole && before.isComplete && oldest <= before.newest) break
             }
-            val lost = if (whole || !before.isComplete) before.files.keys.filterTo(HashSet()) { it !in seen } else emptySet()
-            catalog.change(chatId) { known -> known.without(lost).copy(newest = maxOf(known.newest, newest), isComplete = true) }
+            var lost = emptySet<String>()
+            catalog.change(chatId, session) { known ->
+                lost = if (whole || !before.isComplete) before.files.filterTo(HashMap()) { (name, message) -> name !in seen && known.files[name] == message }.keys else emptySet()
+                // Прежнее сообщение могли удалить, а файл вернулся уже в новом.
+                val moved = if (whole || !before.isComplete) places.filter { (name, file) -> known.files[name].let { it != null && it != file.messageId } }.mapValues { it.value.messageId } else emptyMap()
+                known.without(lost).let { it.copy(files = it.files + moved, newest = maxOf(it.newest, newest), isComplete = true) }.dated(arrived)
+            }
             tell(chatId, lost)
             if (catalog.state.value == null || catalog.session != session) return false
+            if (extra.isNotEmpty()) {
+                depot.delete(chatId, extra)
+                extra.forEach { doubles -= chatId to it }
+            }
             remind(chatId)
         }
         readCards()
@@ -159,6 +195,7 @@ class Synchronizer(private val catalog: Catalog, private val lock: ArchiveLock, 
         val read = HashSet(archive.old.keys)
         archive.items.values.mapTo(read) { it.file }
         archive.categories.values.mapTo(read) { it.file }
+        archive.reserve?.let { read += it.file }
         unread[chatId] = archive.files.keys.filterTo(HashSet()) { it.endsWith(DocName.CARD_KIND) && it !in read && it !in foreign }
     }
 

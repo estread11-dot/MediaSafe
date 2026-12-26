@@ -19,6 +19,7 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 enum class ItemType(val label: String) {
     PHOTO("photo"), VIDEO("video"), AUDIO("audio"), FILE("file");
@@ -57,6 +58,9 @@ data class ItemCard(
     /** Когда снято или создано. */
     val created: OffsetDateTime,
 
+    /** Когда материал добавили в архив. От правок не меняется. У карточек первой версии приложения этого поля нет. */
+    val added: OffsetDateTime? = null,
+
     /** Номер категории. Пустой, если материал ни в одной не лежит. */
     val category: String = "",
     val comment: String = "",
@@ -71,6 +75,9 @@ data class ItemCard(
     val thumb: Int = 0,
     override val other: Map<String, JsonElement> = emptyMap(),
 ) : Card {
+    /** Пока карточку первой версии не правили, материал добавили тогда же, когда её записали. */
+    val addedAt: OffsetDateTime get() = added ?: at
+
     companion object {
         /** Предел, при котором архив работает и без Telegram Premium. */
         const val PART_SIZE = 1_992_294_400L
@@ -85,19 +92,43 @@ data class CategoryCard(
     val name: String,
     val order: Int = 0,
 
+    /** Эмодзи на кружке категории. */
+    val icon: String = "",
+
+    /** Сколько байт занимает картинка категории. Она лежит в карточке там же, где у материала миниатюра. */
+    val thumb: Int = 0,
+
     /** Категорию удалили. Её материалы остаются в архиве без категории. */
     val gone: Boolean = false,
     override val other: Map<String, JsonElement> = emptyMap(),
 ) : Card
 
+/** Запасная группа архива: в неё копируется каждый файл на случай, если в основной что-то удалят случайно. */
+data class ReserveCard(
+    override val id: String = ONLY,
+    override val rev: Int = 1,
+    override val at: OffsetDateTime,
+    val chat: Long,
+
+    /** Страховку отключили. */
+    val gone: Boolean = false,
+    override val other: Map<String, JsonElement> = emptyMap(),
+) : Card {
+    companion object {
+        /** Запасная группа у архива одна, поэтому и номер у карточки всегда этот. */
+        const val ONLY = "reserve"
+    }
+}
+
 /** Запись и чтение карточек как JSON. Имена полей общие с программой для Windows. */
 object CardJson {
     private val time: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSXXX")
-    private val itemFields = setOf("kind", "id", "rev", "at", "name", "type", "mime", "size", "parts", "part", "created", "category", "comment", "width", "height", "seconds", "print", "thumb")
-    private val categoryFields = setOf("kind", "id", "rev", "at", "name", "order", "gone")
+    private val itemFields = setOf("kind", "id", "rev", "at", "name", "type", "mime", "size", "parts", "part", "created", "added", "category", "comment", "width", "height", "seconds", "print", "thumb")
+    private val categoryFields = setOf("kind", "id", "rev", "at", "name", "order", "icon", "thumb", "gone")
+    private val reserveFields = setOf("kind", "id", "rev", "at", "chat", "gone")
 
     fun write(card: Card): JsonObject = buildJsonObject {
-        put("kind", if (card is ItemCard) "item" else "category")
+        put("kind", when (card) { is ItemCard -> "item"; is CategoryCard -> "category"; is ReserveCard -> "reserve" })
         put("id", card.id)
         put("rev", card.rev)
         put("at", time.format(card.at))
@@ -110,6 +141,7 @@ object CardJson {
                 put("parts", card.parts)
                 put("part", card.part)
                 put("created", time.format(card.created))
+                card.added?.let { put("added", time.format(it)) }
                 put("category", card.category)
                 put("comment", card.comment)
                 put("width", card.width)
@@ -121,6 +153,12 @@ object CardJson {
             is CategoryCard -> {
                 put("name", card.name)
                 put("order", card.order)
+                if (card.icon.isNotEmpty()) put("icon", card.icon)
+                put("thumb", card.thumb)
+                put("gone", card.gone)
+            }
+            is ReserveCard -> {
+                put("chat", card.chat)
                 put("gone", card.gone)
             }
         }
@@ -134,13 +172,16 @@ object CardJson {
                 id = json.text("id")!!, rev = json.number("rev").toInt(), at = moment(json.text("at")!!), name = json.text("name")!!,
                 type = ItemType.of(json.text("type").orEmpty()), mime = json.text("mime") ?: "application/octet-stream", size = json.number("size"),
                 parts = json.number("parts").toInt().coerceIn(1, 10_000), part = json.number("part").takeIf { it > 0 } ?: ItemCard.PART_SIZE,
-                created = moment(json.text("created")!!), category = json.text("category").orEmpty(), comment = json.text("comment").orEmpty(),
+                created = moment(json.text("created")!!), added = json.text("added")?.let(::moment), category = json.text("category").orEmpty(), comment = json.text("comment").orEmpty(),
                 width = json.number("width").toInt(), height = json.number("height").toInt(), seconds = (json["seconds"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
                 print = json.text("print").orEmpty(), thumb = json.number("thumb").toInt(), other = json.filterKeys { it !in itemFields },
             )
             "category" -> CategoryCard(
                 id = json.text("id")!!, rev = json.number("rev").toInt(), at = moment(json.text("at")!!), name = json.text("name")!!,
-                order = json.number("order").toInt(), gone = (json["gone"] as? JsonPrimitive)?.booleanOrNull ?: false, other = json.filterKeys { it !in categoryFields },
+                order = json.number("order").toInt(), icon = json.text("icon").orEmpty(), thumb = json.number("thumb").toInt(), gone = json.flag("gone"), other = json.filterKeys { it !in categoryFields },
+            )
+            "reserve" -> ReserveCard(
+                id = json.text("id")!!, rev = json.number("rev").toInt(), at = moment(json.text("at")!!), chat = json.number("chat"), gone = json.flag("gone"), other = json.filterKeys { it !in reserveFields },
             )
             else -> null
         }
@@ -152,6 +193,7 @@ object CardJson {
 
     private fun moment(text: String): OffsetDateTime = OffsetDateTime.parse(text)
     private fun JsonObject.text(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.flag(name: String) = (this[name] as? JsonPrimitive)?.booleanOrNull ?: false
     private fun JsonObject.number(name: String) = (this[name] as? JsonPrimitive)?.let { it.longOrNull ?: it.intOrNull?.toLong() } ?: 0L
 }
 
@@ -166,7 +208,12 @@ object CardFile {
     class Opened(val card: Card, val thumb: ByteArray)
 
     fun pack(card: Card, thumb: ByteArray, name: DocName, key: ByteArray): ByteArray {
-        val json = CardJson.write(if (card is ItemCard) card.copy(thumb = thumb.size) else card).toString().toByteArray()
+        val whole = when (card) {
+            is ItemCard -> card.copy(thumb = thumb.size)
+            is CategoryCard -> card.copy(thumb = thumb.size)
+            is ReserveCard -> card
+        }
+        val json = CardJson.write(whole).toString().toByteArray()
         val size = 4 + json.size + thumb.size
         require(Sealed.sealedLength((size + BLOCK).toLong()) <= LARGEST) { "Карточка слишком большая" }
         val plain = ByteBuffer.allocate((size + BLOCK - 1) / BLOCK * BLOCK).putInt(json.size).put(json).put(thumb)
@@ -189,9 +236,14 @@ object CardFile {
         } catch (_: IllegalArgumentException) {
             null
         } ?: return null
-        val thumb = if (card is ItemCard && card.thumb in 1..plain.remaining()) ByteArray(card.thumb).also(plain::get) else ByteArray(0)
-        return Opened(card, thumb)
+        val size = when (card) {
+            is ItemCard -> card.thumb
+            is CategoryCard -> card.thumb
+            is ReserveCard -> 0
+        }
+        return Opened(card, if (size in 1..plain.remaining()) ByteArray(size).also(plain::get) else ByteArray(0))
     }
 }
 
-fun Instant.here(): OffsetDateTime = atZone(ZoneId.systemDefault()).toOffsetDateTime()
+/** Точнее миллисекунд карточка время не хранит, поэтому и в памяти оно такое же. */
+fun Instant.here(): OffsetDateTime = truncatedTo(ChronoUnit.MILLIS).atZone(ZoneId.systemDefault()).toOffsetDateTime()

@@ -52,6 +52,7 @@ class Outbox(private val folder: File, private val cipher: DeviceCipher) {
     /** Записи, которые не прочитались: защищённое хранилище телефона не ответило. */
     private var unread = false
     private val removed = CopyOnWriteArrayList<(String) -> Unit>()
+    private val moved = CopyOnWriteArrayList<(String) -> Unit>()
     private val _state = MutableStateFlow(load())
 
     /** Отправки от старых к новым. */
@@ -62,6 +63,11 @@ class Outbox(private val folder: File, private val cipher: DeviceCipher) {
     /** Отправку убрали: она закончена или больше не нужна. */
     fun onRemoved(listener: (String) -> Unit) {
         removed += listener
+    }
+
+    /** Отправка сейчас поменяет группу. То, что уходит в прежнюю, надо остановить. */
+    fun onMoved(listener: (String) -> Unit) {
+        moved += listener
     }
 
     /** Читает то, что не прочиталось при запуске. */
@@ -97,10 +103,12 @@ class Outbox(private val folder: File, private val cipher: DeviceCipher) {
         File(folder, id + UNFINISHED).deleteRecursively()
     }
 
-    /** Ложь, если этой отправки в очереди уже нет: материал удалили. */
+    /** Ложь, если этой отправки в очереди уже нет: материал удалили или архив переехал в другую группу. */
+    fun update(shipment: Shipment): Boolean = update(shipment, shipment.chatId)
+
     @Synchronized
-    fun update(shipment: Shipment): Boolean {
-        if (_state.value.none { it.id == shipment.id }) return false
+    private fun update(shipment: Shipment, from: Long): Boolean {
+        if (_state.value.none { it.id == shipment.id && it.chatId == from }) return false
         write(File(folder, shipment.id), shipment)
         _state.value = _state.value.map { if (it.id == shipment.id) shipment else it }
         return true
@@ -114,6 +122,14 @@ class Outbox(private val folder: File, private val cipher: DeviceCipher) {
         removed.forEach { it(id) }
         File(folder, id).deleteRecursively()
         return last
+    }
+
+    /** Архив переехал в другую группу: всё, что ещё не ушло, пойдёт в неё с самого начала. */
+    fun move(from: Long, to: Long) {
+        for (shipment in items.filter { it.chatId == from }) {
+            moved.forEach { it(shipment.id) }
+            update(shipment.copy(chatId = to, files = shipment.files.map { it.copy(tried = false, messageId = 0) }), from)
+        }
     }
 
     fun fileOf(shipment: Shipment, file: ShipmentFile) = File(File(folder, shipment.id), file.name)

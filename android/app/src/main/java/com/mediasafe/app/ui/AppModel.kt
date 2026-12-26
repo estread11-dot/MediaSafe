@@ -380,12 +380,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         },
     )
 
-    private fun guarded(work: () -> Unit) {
+    private fun guarded(work: suspend () -> Unit) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { work() }
             } catch (e: IOException) {
                 ErrorLog.write("Категория", e)
+                ask(Dialog.Info("Не получилось", Messages.of(e)))
+            } catch (e: TdError) {
                 ask(Dialog.Info("Не получилось", Messages.of(e)))
             } catch (_: IllegalStateException) {
                 // Архив заперли в ту же секунду.

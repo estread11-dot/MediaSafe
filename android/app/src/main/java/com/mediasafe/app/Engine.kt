@@ -22,6 +22,7 @@ import com.mediasafe.app.vault.Catalog
 import com.mediasafe.app.vault.CategoryCard
 import com.mediasafe.app.vault.DocName
 import com.mediasafe.app.vault.ItemCard
+import com.mediasafe.app.vault.ReserveCard
 import com.mediasafe.app.vault.here
 import com.mediasafe.app.work.Cache
 import com.mediasafe.app.work.Drafts
@@ -31,6 +32,7 @@ import com.mediasafe.app.work.Ledger
 import com.mediasafe.app.work.Originals
 import com.mediasafe.app.work.Outbox
 import com.mediasafe.app.work.Packer
+import com.mediasafe.app.work.Reserve
 import com.mediasafe.app.work.Shipment
 import com.mediasafe.app.work.Source
 import com.mediasafe.app.work.Synchronizer
@@ -51,6 +53,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.time.Instant
+import java.util.Base64
 
 /** Всё приложение без экранов: замок, каталог, отправка и чтение архива. */
 class Engine(
@@ -68,6 +71,7 @@ class Engine(
     private val now: () -> Instant = Instant::now,
     partSize: Long = ItemCard.PART_SIZE,
     cost: PasswordCost = PasswordCost.USUAL,
+    haste: Int = 1,
 ) {
     private val looking = Channel<Unit>(Channel.CONFLATED)
     private val _places = MutableStateFlow<Map<Long, ChatInfo?>>(emptyMap())
@@ -96,6 +100,9 @@ class Engine(
     val depot = Depot(td, account, chats, scope)
     val uploader = Uploader(outbox, account, depot, cache, now)
     val synchronizer = Synchronizer(catalog, lock, depot, cache, ::look)
+
+    /** Страховка от случайного удаления. */
+    val reserve = Reserve(catalog, account, chats, depot, synchronizer, now, haste)
     val twins = Twins(catalog, outbox, account, depot)
     val packer = Packer(lock, outbox, catalog, cache, twins, account::serverNow, partSize)
     val originals = Originals(lock, catalog, outbox, cache, depot, scope)
@@ -113,6 +120,7 @@ class Engine(
         uploader.onPosted { chat, file ->
             synchronizer.note(chat, listOf(file))
             twins.note(file)
+            reserve.note(file)
         }
         synchronizer.originalsGone = ::dropEdits
         synchronizer.returned = { chat, messages ->
@@ -124,6 +132,7 @@ class Engine(
             }
         }
         chats.onAutoDelete { chat, seconds -> _places.update { known -> known[chat]?.let { known + (chat to it.copy(autoDelete = seconds)) } ?: known } }
+        chats.onLook { chat -> if (catalog.find(chat) != null) scope.launch { attempt { meet(chat).let { true } } } }
         account.start()
         scope.launch { lock.state.collect(::onLock) }
         scope.launch { uploader.run() }
@@ -132,11 +141,13 @@ class Engine(
         scope.launch { account.online.collect { wakeAll() } }
         scope.launch { options.state.drop(1).collect { cache.trim() } }
         scope.launch { follow() }
+        scope.launch { reserve.run() }
         scope.launch { keepSaved() }
     }
 
     private fun wakeAll() {
         uploader.wake()
+        reserve.wake()
         look()
     }
 
@@ -153,6 +164,7 @@ class Engine(
             catalog.close()
             drafts.close()
             synchronizer.close()
+            reserve.close()
         }
         key?.erase()
         look()
@@ -185,18 +197,93 @@ class Engine(
         if (next != card) packer.send(chatId, next, thumb)
     }
 
-    /** Новая категория. Пустая категория тоже видна на всех устройствах. */
-    fun addCategory(chatId: Long, name: String): String {
+    /**
+     * Новая категория. Пустая категория тоже видна на всех устройствах.
+     *
+     * @param icon эмодзи на её кружке, если его выбрали.
+     * @param picture своя картинка, JPEG.
+     */
+    fun addCategory(chatId: Long, name: String, icon: String = "", picture: ByteArray = ByteArray(0)): String {
         val order = catalog.find(chatId)?.liveCategories?.maxOfOrNull { it.order }?.plus(1) ?: 0
-        val card = CategoryCard(DocName.newId(), at = account.serverNow().here(), name = name, order = order)
-        packer.send(chatId, card)
+        val card = CategoryCard(DocName.newId(), at = account.serverNow().here(), name = name, order = order, icon = icon)
+        packer.send(chatId, card, picture)
         return card.id
     }
 
-    fun changeCategory(chatId: Long, id: String, change: (CategoryCard) -> CategoryCard) {
-        val card = catalog.find(chatId)?.categories?.get(id)?.card ?: return
+    /**
+     * @param picture новая картинка категории. Null — оставить прежнюю.
+     * @throws TdError прежнюю карточку не удалось прочитать, а вместе с ней пропала бы картинка.
+     */
+    suspend fun changeCategory(chatId: Long, id: String, picture: ByteArray? = null, change: (CategoryCard) -> CategoryCard) {
+        val held = catalog.find(chatId)?.categories?.get(id) ?: return
+        val shown = picture ?: if (held.card.thumb == 0) ByteArray(0) else synchronizer.thumbOf(chatId, held.file)
+        if (picture == null && shown.size != held.card.thumb) throw TdError(0, "Карточка не читается")
+        val card = catalog.find(chatId)?.categories?.get(id)?.card ?: held.card
         val next = change(card)
-        if (next != card) packer.send(chatId, next)
+        if (next != card || picture != null) packer.send(chatId, next, shown)
+    }
+
+    /** Узнаёт название и логотип группы. Они хранятся в каталоге, поэтому видны и без связи. Null — группы больше нет. */
+    private suspend fun meet(chatId: Long): ChatInfo? {
+        val info = chats.find(chatId)
+        _places.update { it + (chatId to info) }
+        val archive = catalog.find(chatId)
+        if (info == null || archive == null) return info
+        catalog.change(chatId) { if (it.title == info.title) it else it.copy(title = info.title) }
+        if (archive.faceKey == info.photoKey) return info
+        val picture = if (info.photoFile == 0L) "" else Base64.getEncoder().encodeToString(depot.download(info.photoFile))
+        catalog.change(chatId) { it.copy(face = picture, faceKey = info.photoKey) }
+        return info
+    }
+
+    /**
+     * Страховка от случайного удаления: заводит запасную закрытую группу. Дальше в неё копируется каждый файл.
+     * О запасной группе знают все устройства с этим архивом.
+     */
+    suspend fun insure(chatId: Long) {
+        val archive = catalog.find(chatId) ?: return
+        if (archive.reserveId != 0L && !reserve.viewOf(chatId).isLost) return
+        val spare = chats.createReserve(archive.title.take(LONGEST_TITLE - SPARE_MARK.length) + SPARE_MARK)
+        catalog.change(chatId) { it.copy(copies = emptyMap()) }
+        packer.send(chatId, ReserveCard(at = account.serverNow().here(), chat = spare.id))
+        reserve.begin(chatId)
+    }
+
+    /** Отключает страховку. Сама запасная группа остаётся в Telegram. */
+    fun uninsure(chatId: Long) {
+        val archive = catalog.find(chatId) ?: return
+        if (archive.reserveId != 0L) packer.send(chatId, archive.reserve!!.card.copy(gone = true))
+    }
+
+    /**
+     * Группу удалили целиком. Архив переезжает в запасную: она становится основной, а для неё заводится новая
+     * запасная. Ничего не скачивается и не загружается.
+     * @throws TdError запасной группы тоже нет, или нет связи.
+     */
+    suspend fun rescue(chatId: Long) {
+        val spare = catalog.find(chatId)?.reserveId ?: 0
+        if (spare == 0L) return
+        val isThere = reserve.look(chatId)
+        val archive = catalog.find(chatId)
+        if (!isThere || archive == null) throw TdError(400, "Chat not found")
+        chats.promote(spare, archive.title)
+        outbox.move(chatId, spare)
+        // Прежняя группа не принимала файлы, и отправка сделала перерыв. В новую можно сразу.
+        uploader.retry()
+        val queued = outbox.items.filter { it.chatId == spare }.flatMapTo(HashSet()) { shipment -> shipment.files.map { it.name } }
+        fun isKept(file: String) = file in archive.copies || file in queued
+        catalog.move(
+            chatId,
+            archive.copy(
+                chatId = spare, files = archive.copies, copies = emptyMap(), reserve = null, newest = 0, isComplete = false,
+                items = archive.items.filterValues { isKept(it.file) }, categories = archive.categories.filterValues { isKept(it.file) },
+            ),
+        )
+        _places.update { it - chatId }
+        save()
+        meet(spare)
+        look()
+        insure(spare)
     }
 
     /**
@@ -216,12 +303,14 @@ class Engine(
         val messages = (names.mapNotNull { archive.files[it] } + messagesOf(waiting)).toMutableSet()
         // Часть могла и дойти, а ответ об этом потеряться. Тогда её надо поискать в самой группе.
         val tried = waiting.flatMap { shipment -> shipment.files.filter { it.tried && it.messageId == 0L }.map { DocName.parse(it.name)!! to Instant.ofEpochMilli(shipment.created) } }
-        if ((messages.isNotEmpty() || tried.isNotEmpty()) && !account.online.value) throw TdError(0, "Нет связи")
+        if ((messages.isNotEmpty() || tried.isNotEmpty() || archive.reserveId != 0L) && !account.online.value) throw TdError(0, "Нет связи")
         for ((name, created) in tried) depot.find(chatId, name, created)?.let { messages += it.messageId }
-        if (messages.isNotEmpty()) depot.delete(chatId, messages)
-
-        // С этой минуты всё, что ещё придёт в группу от этого материала, стирается само.
-        synchronizer.bury(item.id, names)
+        reserve.forget(chatId, names) {
+            messages += synchronizer.doublesOf(chatId, names)
+            if (messages.isNotEmpty()) depot.delete(chatId, messages)
+            // С этой минуты всё, что ещё придёт в группу от этого материала, стирается само.
+            synchronizer.bury(item.id, names)
+        }
         // Пока удаляли, могло уйти что-то ещё. То, что уходит прямо сейчас, остановит сама отправка.
         val left = messagesOf(waiting.mapNotNull { outbox.remove(it.id) })
         val arrived = catalog.find(chatId)?.files ?: archive.files
@@ -282,10 +371,14 @@ class Engine(
     /** Ложь, если просмотреть группу до конца не вышло. */
     private suspend fun visit(archive: Archive, moment: Long): Boolean {
         val chatId = archive.chatId
-        val info = chats.find(chatId)
-        _places.update { it + (chatId to info) }
+        // Без логотипа жить можно, поэтому беда с ним не мешает остальному.
+        val info = try {
+            meet(chatId)
+        } catch (e: TdError) {
+            if (Refusal.isConnection(e)) throw e
+            chats.find(chatId)
+        }
         if (info == null) return true
-        catalog.change(chatId) { if (it.title == info.title) it else it.copy(title = info.title) }
         val whole = moment - (checkedAt[chatId] ?: options.state.value.checkedAt) > if (archive.files.size < SMALL_ARCHIVE) CHECK_SMALL_EVERY else CHECK_EVERY
         if (!synchronizer.sync(chatId, whole)) return false
         if (!whole) return true
@@ -333,5 +426,9 @@ class Engine(
 
         /** В группе с таким числом файлов это несколько секунд. */
         const val SMALL_ARCHIVE = 3000
+
+        /** Длиннее названий групп Telegram не принимает. */
+        const val LONGEST_TITLE = 128
+        const val SPARE_MARK = ", запасная"
     }
 }

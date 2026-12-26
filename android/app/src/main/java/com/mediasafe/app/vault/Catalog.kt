@@ -27,6 +27,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -46,6 +47,12 @@ data class Archive(
     val title: String,
     val isChannel: Boolean = false,
 
+    /** Логотип группы из Telegram, JPEG в base64. Пустой, если его нет. */
+    val face: String = "",
+
+    /** По этой метке видно, что логотип сменили. */
+    val faceKey: String = "",
+
     /** Материалы по их номерам. */
     val items: Map<String, Held<ItemCard>> = emptyMap(),
     val categories: Map<String, Held<CategoryCard>> = emptyMap(),
@@ -59,6 +66,12 @@ data class Archive(
      */
     val old: Map<String, String> = emptyMap(),
 
+    /** Запасная группа, если она есть. */
+    val reserve: Held<ReserveCard>? = null,
+
+    /** Что лежит в запасной группе: имя файла и номер сообщения. */
+    val copies: Map<String, Long> = emptyMap(),
+
     /** Самое новое из просмотренных сообщений. */
     val newest: Long = 0,
 
@@ -69,23 +82,40 @@ data class Archive(
         categories.values.map { it.card }.filter { !it.gone }.sortedWith(compareBy<CategoryCard> { it.order }.thenBy { it.name.lowercase() })
     }
 
+    /**
+     * Номер запасной группы, ноль — страховки нет. Сама запасная группа тоже хранит карточку о себе, и если
+     * открыть её как обычную, запасной для самой себя она не считается.
+     */
+    val reserveId: Long get() = reserve?.card?.takeIf { !it.gone && it.chat != chatId }?.chat ?: 0
+
     /** Номер категории материала. Пустой, если её удалили или карточка категории ещё не пришла. */
     fun categoryOf(item: ItemCard): String = if (categories[item.category]?.card?.gone == false) item.category else ""
 
     /** Все части оригинала на месте, его можно открыть. */
     fun hasOriginal(item: ItemCard): Boolean = (0 until item.parts).all { DocName.data(item.id, it).toString() in files }
 
+    /**
+     * Первая версия приложения не записывала день добавления, а после правки его уже не узнать. Зато он известен
+     * самому Telegram: в этот день пришла первая часть оригинала.
+     */
+    fun dated(arrived: Map<String, Instant>): Archive {
+        val fixes = items.filter { (id, held) -> held.card.added == null && held.card.rev > 1 && id in arrived }
+        return if (fixes.isEmpty()) this else copy(items = items + fixes.mapValues { (id, held) -> held.copy(card = held.card.copy(added = arrived.getValue(id).here())) })
+    }
+
     /** Учитывает карточки, если они новее известных. */
     fun with(cards: List<Pair<Card, String>>): Archive {
         if (cards.isEmpty()) return this
         val items = HashMap(items)
         val categories = HashMap(categories)
+        val reserves = HashMap<String, Held<ReserveCard>>().apply { reserve?.let { put(it.card.id, it) } }
         val old = HashMap(old)
         for ((card, file) in cards) when (card) {
             is ItemCard -> settle(items, card, file, old)
             is CategoryCard -> settle(categories, card, file, old)
+            is ReserveCard -> settle(reserves, card, file, old)
         }
-        return copy(items = items, categories = categories, old = old)
+        return copy(items = items, categories = categories, reserve = reserves[ReserveCard.ONLY], old = old)
     }
 
     fun with(card: Card, file: String) = with(listOf(card to file))
@@ -154,7 +184,13 @@ class Catalog(private val file: File) {
     /** Убирает архив из приложения. Сообщения в Telegram остаются. */
     fun remove(chatId: Long) = _state.update { known -> known?.filter { it.chatId != chatId } }
 
-    fun change(chatId: Long, change: (Archive) -> Archive) = _state.update { known -> known?.map { if (it.chatId == chatId) change(it) else it } }
+    /** Архив переехал в другую группу. Место в списке у него прежнее. */
+    fun move(chatId: Long, next: Archive) = _state.update { known -> known?.filter { it.chatId != next.chatId }?.map { if (it.chatId == chatId) next else it } }
+
+    /** @param during номер открытия, для которого правка имеет смысл. Если каталог с тех пор закрывали, правка пропускается. */
+    fun change(chatId: Long, during: Int? = null, change: (Archive) -> Archive) = _state.update { known ->
+        if (during != null && during != session) known else known?.map { if (it.chatId == chatId) change(it) else it }
+    }
 
     /** Записывает каталог на диск, если он изменился. */
     @Synchronized
@@ -194,13 +230,17 @@ private object CatalogJson {
             put("chat", archive.chatId)
             put("title", archive.title)
             put("channel", archive.isChannel)
+            put("face", archive.face)
+            put("faceKey", archive.faceKey)
             put("newest", archive.newest)
             put("complete", archive.isComplete)
             putJsonObject("cards") {
                 archive.items.values.forEach { put(it.file, CardJson.write(it.card)) }
                 archive.categories.values.forEach { put(it.file, CardJson.write(it.card)) }
+                archive.reserve?.let { put(it.file, CardJson.write(it.card)) }
             }
             putJsonObject("files") { archive.files.forEach { (name, message) -> put(name, message) } }
+            putJsonObject("copies") { archive.copies.forEach { (name, message) -> put(name, message) } }
             putJsonObject("old") { archive.old.forEach { (file, id) -> put(file, id) } }
         }
     }
@@ -209,9 +249,11 @@ private object CatalogJson {
         val archive = element.jsonObject
         fun number(name: String) = archive.getValue(name).jsonPrimitive.long
         fun flag(name: String) = archive.getValue(name).jsonPrimitive.boolean
+        fun text(name: String) = archive[name]?.jsonPrimitive?.content.orEmpty()
         Archive(
-            chatId = number("chat"), title = archive.getValue("title").jsonPrimitive.content, isChannel = flag("channel"), newest = number("newest"), isComplete = flag("complete"),
+            chatId = number("chat"), title = archive.getValue("title").jsonPrimitive.content, isChannel = flag("channel"), face = text("face"), faceKey = text("faceKey"), newest = number("newest"), isComplete = flag("complete"),
             files = archive.getValue("files").jsonObject.mapValues { (it.value as JsonPrimitive).long },
+            copies = archive["copies"]?.jsonObject.orEmpty().mapValues { (it.value as JsonPrimitive).long },
         ).with(archive.getValue("cards").jsonObject.mapNotNull { (file, card) -> CardJson.read(card as JsonObject)?.let { it to file } })
             .let { read -> read.copy(old = read.old + archive.getValue("old").jsonObject.mapValues { it.value.jsonPrimitive.content }) }
     }

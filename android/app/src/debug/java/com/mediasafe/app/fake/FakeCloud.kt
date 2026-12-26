@@ -40,7 +40,7 @@ data class FakeMessage(val id: Long, val name: String, val size: Long, val date:
 @Serializable
 class FakeChat(
     val number: Long,
-    val title: String,
+    var title: String,
     val channel: Boolean = false,
     var status: String = "chatMemberStatusCreator",
     var address: String = "",
@@ -49,6 +49,9 @@ class FakeChat(
 
     /** Через сколько секунд сообщения стираются сами. Ноль — никогда. */
     var autoDelete: Int = 0,
+
+    /** Логотип группы, JPEG в base64. */
+    var photo: String? = null,
 
     /** Номер последнего сообщения. В каждой группе они считаются отдельно. */
     var last: Long = 1000,
@@ -100,6 +103,10 @@ class FakeCloud(private val folder: File, val now: () -> Instant = Instant::now)
     /** Автоудаление, которое пользователь включил сразу для всех новых групп. */
     var autoDeleteForNew = 0
 
+    /** Чем Telegram отвечает на просьбу скопировать сообщения. Null — копирует. */
+    @Volatile
+    var copyRefusal: Pair<Int, String>? = null
+
     /** Сколько идёт скачивание куска. */
     @Volatile
     var downloadMillis = 0L
@@ -134,6 +141,19 @@ class FakeCloud(private val folder: File, val now: () -> Instant = Instant::now)
         parts.remove(file.path)
         return FakeMessage(id, file.name, target.length(), now().epochSecond).also {
             chat.messages += it
+            save()
+        }
+    }
+
+    /** Копия сообщения в другой группе. Null, если исходное уже удалили. */
+    @Synchronized
+    fun copy(from: FakeChat, message: FakeMessage, to: FakeChat): FakeMessage? {
+        val source = fileOf(from, message.id)
+        if (from.messages.none { it.id == message.id } || !source.exists()) return null
+        val id = ++to.last shl 20
+        source.copyTo(fileOf(to, id), overwrite = true)
+        return FakeMessage(id, message.name, message.size, now().epochSecond).also {
+            to.messages += it
             save()
         }
     }
@@ -301,10 +321,25 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
                 cloud.chats.filter { it.archived == archive }.forEach(::introduce)
                 return error(404, "Not Found")
             }
-            "getChat" -> return find(message.long("chat_id"))?.let(::chat) ?: error(400, "Chat not found")
+            "getChat" -> return cloud.chats.firstOrNull { it.chatId == message.long("chat_id") && it.chatId in met }?.let(::chat) ?: error(400, "Chat not found")
             "getSupergroup" -> return cloud.chats.firstOrNull { it.number == message.long("supergroup_id") }?.let(::supergroup) ?: error(400, "Supergroup not found")
             "createNewSupergroupChat" -> return cloud.addChat(message.string("title"), message.bool("is_channel")).also(::introduce).let(::chat)
             "sendMessage" -> return sendMessage(message)
+            "forwardMessages" -> return forward(message)
+            "addChatToList" -> {
+                val chat = find(message.long("chat_id")) ?: return error(400, "Chat not found")
+                chat.archived = message.obj("chat_list")?.type == "chatListArchive"
+                cloud.save()
+            }
+            "setChatTitle" -> {
+                val chat = find(message.long("chat_id")) ?: return error(400, "Chat not found")
+                chat.title = message.string("title")
+                cloud.save()
+                tell(null, "updateChatTitle") {
+                    put("chat_id", chat.chatId)
+                    put("title", chat.title)
+                }
+            }
             "searchChatMessages" -> return search(message)
             "getMessage" -> {
                 val chat = find(message.long("chat_id")) ?: return error(400, "Chat not found")
@@ -335,22 +370,45 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
                 val asked = (message["message_ids"] as JsonArray).map { (it as JsonPrimitive).long }
                 // Удаление сообщения, которое ещё уходит, отменяет отправку. А если оно только что дошло, TDLib сама понимает, о чём речь.
                 val ids = synchronized(arrived) { asked + asked.filter { it <= lastTemporary.get() }.mapNotNull { id -> arrived.putIfAbsent(id, 0) } }
-                ids.forEach { cloud.delete(chat, it) }
-                cloud.devices.forEach { device ->
-                    device.update("updateDeleteMessages") {
-                        put("chat_id", chat.chatId)
-                        putJsonArray("message_ids") { ids.forEach { add(it) } }
-                        put("is_permanent", true)
-                        put("from_cache", false)
-                    }
-                }
+                deleteByHand(chat, ids)
             }
-            "downloadFile" -> return download(message)
+            "downloadFile" -> return if (message.long("file_id") >= FACES) downloadFace(message.long("file_id")) else download(message)
             "readFilePart" -> return readPart(message)
             "deleteFile" -> downloaded -= message.long("file_id")
         }
         return typed("ok")
     }
+
+    /** Хозяин зашёл в обычный Telegram и удалил сообщения оттуда, мимо приложения. */
+    fun deleteByHand(chat: FakeChat, ids: Collection<Long>) {
+        ids.forEach { cloud.delete(chat, it) }
+        tell(null, "updateDeleteMessages") {
+            put("chat_id", chat.chatId)
+            putJsonArray("message_ids") { ids.forEach { add(it) } }
+            put("is_permanent", true)
+            put("from_cache", false)
+        }
+    }
+
+    /** Удалил группу целиком. Библиотека ещё помнит, что такая была, но пользователь в ней больше не состоит. */
+    fun deleteByHand(chat: FakeChat) {
+        chat.status = "chatMemberStatusBanned"
+        cloud.save()
+        tell(null, "updateSupergroup") { put("supergroup", supergroup(chat)) }
+    }
+
+    /** Сменил логотип группы. */
+    fun setPhoto(chat: FakeChat, photo: ByteArray?) {
+        chat.photo = photo?.let(Base64.getEncoder()::encodeToString)
+        cloud.save()
+        tell(null, "updateChatPhoto") {
+            put("chat_id", chat.chatId)
+            put("photo", face(chat) ?: JsonNull)
+        }
+    }
+
+    /** Рассказывает о перемене всем устройствам, кроме одного. */
+    private fun tell(except: FakeTdlib?, type: String, fields: JsonObjectBuilder.() -> Unit) = cloud.devices.filter { it !== except }.forEach { it.update(type, fields) }
 
     private fun signIn() {
         cloud.signedIn = true
@@ -436,6 +494,57 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
         }
     }
 
+    private fun forward(message: JsonObject): JsonObject {
+        val to = find(message.long("chat_id")) ?: return error(400, "Chat not found")
+        val from = find(message.long("from_chat_id")) ?: return error(400, "Chat not found")
+        cloud.copyRefusal?.let { (code, text) -> return error(code, text) }
+        val ids = (message["message_ids"] as JsonArray).map { (it as JsonPrimitive).long }
+        if (ids.size > 100 || ids.zipWithNext().any { (a, b) -> a >= b }) return error(400, "Message identifiers must be in a strictly increasing order")
+        return typed("messages") {
+            put("total_count", ids.size)
+            putJsonArray("messages") {
+                for (id in ids) {
+                    val original = from.messages.firstOrNull { it.id == id }
+                    if (original == null) {
+                        add(JsonNull)
+                        continue
+                    }
+                    val temporary = lastTemporary.incrementAndGet()
+                    thread(isDaemon = true) { land(temporary, from, original, to) }
+                    add(typed("message") {
+                        put("id", temporary)
+                        put("chat_id", to.chatId)
+                        typed("sending_state", "messageSendingStatePending")
+                        document(original.name, lastFile.incrementAndGet(), original.size)
+                    })
+                }
+            }
+        }
+    }
+
+    /** Копия доходит не сразу. */
+    private fun land(temporary: Long, from: FakeChat, original: FakeMessage, to: FakeChat) {
+        Thread.sleep(5)
+        if (dead) return
+        val copy = cloud.copy(from, original, to) ?: return update("updateMessageSendFailed") {
+            put("old_message_id", temporary)
+            typed("error", "error") {
+                put("code", 400)
+                put("message", "MESSAGE_ID_INVALID")
+            }
+            typed("message", "message") {
+                put("id", temporary)
+                put("chat_id", to.chatId)
+                typed("sending_state", "messageSendingStateFailed")
+            }
+        }
+        cloud.devices.filter { it !== this }.forEach { device -> device.update("updateNewMessage") { put("message", device.message(to, copy)) } }
+        update("updateMessageSendSucceeded") {
+            put("old_message_id", temporary)
+            put("message", message(to, copy))
+        }
+    }
+
     private fun search(message: JsonObject): JsonObject {
         val chat = find(message.long("chat_id")) ?: return error(400, "Chat not found")
         val from = message.long("from_message_id")
@@ -473,8 +582,11 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
         }
     }
 
+    private fun downloadFace(id: Long): JsonObject = faceFile(cloud.chats.first { FACES + it.number % 1_000_000 == id }, ready = true)
+
     private fun readPart(message: JsonObject): JsonObject {
         val id = message.long("file_id")
+        if (id >= FACES) return typed("data") { put("data", cloud.chats.first { FACES + it.number % 1_000_000 == id }.photo!!) }
         val (chat, stored) = files[id]?.takeIf { id in downloaded } ?: return error(400, "File is not downloaded")
         val data = RandomAccessFile(cloud.fileOf(chat, stored.id), "r").use { file ->
             file.seek(message.long("offset"))
@@ -483,7 +595,8 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
         return typed("data") { put("data", Base64.getEncoder().encodeToString(data)) }
     }
 
-    private fun find(chatId: Long) = if (chatId in met) cloud.chats.firstOrNull { it.chatId == chatId } else null
+    /** В удалённой группе ничего ни прочитать, ни отправить. */
+    private fun find(chatId: Long) = if (chatId in met) cloud.chats.firstOrNull { it.chatId == chatId && it.status != "chatMemberStatusBanned" } else null
 
     private fun introduce(chat: FakeChat) {
         met += chat.chatId
@@ -500,6 +613,19 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
             put("supergroup_id", chat.number)
             put("is_channel", chat.channel)
         }
+        face(chat)?.let { put("photo", it) }
+    }
+
+    /** Логотип группы, каким его описывает TDLib. */
+    private fun face(chat: FakeChat): JsonObject? = if (chat.photo == null) null else typed("chatPhotoInfo") {
+        put("small", faceFile(chat))
+        put("big", faceFile(chat))
+    }
+
+    private fun faceFile(chat: FakeChat, ready: Boolean = false) = typed("file") {
+        put("id", FACES + chat.number % 1_000_000)
+        typed("local", "localFile") { put("is_downloading_completed", ready) }
+        typed("remote", "remoteFile") { put("unique_id", "face-${chat.photo.hashCode()}") }
     }
 
     private fun supergroup(chat: FakeChat) = typed("supergroup") {
@@ -565,6 +691,9 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
     }
 
     private companion object {
-        val NEEDS_NETWORK = setOf("searchChatMessages", "downloadFile", "deleteMessages", "getMessages", "createNewSupergroupChat")
+        val NEEDS_NETWORK = setOf("searchChatMessages", "downloadFile", "deleteMessages", "getMessages", "createNewSupergroupChat", "forwardMessages")
+
+        /** С этого номера начинаются файлы с логотипами групп. */
+        const val FACES = 1_000_000_000L
     }
 }
