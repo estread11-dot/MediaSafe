@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import com.mediasafe.app.R
+import com.mediasafe.app.crypto.SourceException
 import com.mediasafe.app.media.Movie
 import com.mediasafe.app.storage.FeedVideo
 import com.mediasafe.app.vault.ItemType
@@ -91,9 +92,10 @@ class FeedVideos(private val model: AppModel) {
         playing.forEach { (other, known) -> known.mute(other != key || !sound) }
     }
 
-    /** Телефон такое видео не играет. Миниатюра с кнопкой остаётся, а причину объяснит просмотр. */
-    fun refuse(key: String) {
-        refused += key
+    /** Видео не играет. Миниатюра с кнопкой остаётся, а причину объяснит просмотр. */
+    fun refuse(key: String, trouble: IOException) {
+        // Пропала связь — это ненадолго. А если дело в самой записи, пробовать снова незачем.
+        if (trouble !is SourceException) refused += key
         close(key)
     }
 
@@ -126,7 +128,7 @@ fun BoxScope.MiniVideo(videos: FeedVideos, tile: Tile, movie: Movie) {
     LaunchedEffect(movie) {
         while (true) {
             movie.look()
-            if (movie.trouble != null) return@LaunchedEffect videos.refuse(tile.key)
+            movie.trouble?.let { return@LaunchedEffect videos.refuse(tile.key, it) }
             delay(250)
         }
     }

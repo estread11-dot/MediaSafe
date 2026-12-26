@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
@@ -99,6 +100,8 @@ class App : Application() {
         scope.launch { combine(engine.importer.view, encrypting) { view, count -> view != null || count > 0 }.distinctUntilChanged().collect { if (it) uploads.hold() } }
         // Видео, которое не успело переехать в архив в прошлый раз, переедет сейчас.
         scope.launch { engine.lock.state.collect { if (it == LockState.OPEN) settleRecordings() } }
+        // Архив отвязали от телефона: ключа здесь быть уже не должно, даже ради музыки.
+        scope.launch { engine.lock.state.collect { if (it == LockState.EMPTY) withContext(Dispatchers.Main) { music.stop() } } }
     }
 
     /** Переносит записанные видео в архив. Правда, если перенеслись все. */
