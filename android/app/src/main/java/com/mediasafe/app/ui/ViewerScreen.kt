@@ -100,6 +100,9 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import kotlin.math.abs
 
+/** Есть ли что-нибудь до этого материала и после него. */
+private class Around(val before: Boolean, val after: Boolean)
+
 /** То, чем просмотр управляет, пока на экране видео или снимок. */
 private class Stage(val isZoomed: (Boolean) -> Unit, val turnControls: () -> Unit, val close: () -> Unit, val go: (Int) -> Unit, val nextVideo: () -> Unit)
 
@@ -151,8 +154,9 @@ fun ViewerScreen(model: AppModel, viewing: Viewing) {
         HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer { translationY = fall.value }, key = { viewing.tiles.getOrNull(it)?.key ?: it }, userScrollEnabled = !zoomed, beyondViewportPageCount = 0) { page ->
             val shown = fresh(viewing.tiles.getOrNull(page) ?: return@HorizontalPager)
             val current = page == pager.settledPage
-            if (shown.item.type == ItemType.PHOTO) PhotoPage(model, shown, current, controls, viewing.tiles.size > 1, stage)
-            else MoviePage(model, shown, current, controls, viewing.tiles.size > 1, if (page == viewing.start) viewing.from else 0, stage)
+            val around = Around(page > 0, page < viewing.tiles.lastIndex)
+            if (shown.item.type == ItemType.PHOTO) PhotoPage(model, shown, current, controls, around, stage)
+            else MoviePage(model, shown, current, controls, around, if (page == viewing.start) viewing.from else 0, stage)
         }
         AnimatedVisibility(controls && fall.value == 0f, Modifier.align(Alignment.TopCenter), fadeIn(), fadeOut()) {
             Row(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing).padding(4.dp, 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -190,7 +194,8 @@ private fun isInside(point: Offset, place: IntSize, ratio: Float): Boolean {
 }
 
 @Composable
-private fun PhotoPage(model: AppModel, tile: Tile, current: Boolean, controls: Boolean, several: Boolean, stage: Stage) {
+private fun PhotoPage(model: AppModel, tile: Tile, current: Boolean, controls: Boolean, around: Around, stage: Stage) {
+    val several = around.before || around.after
     val state by produceState<Opened>(Opened.Loading, tile.key) {
         value = try {
             val picture = withContext(Dispatchers.IO) {
@@ -266,8 +271,8 @@ private fun PhotoPage(model: AppModel, tile: Tile, current: Boolean, controls: B
                 if (tile.item.comment.isNotEmpty()) Comment(tile.item.comment)
                 Row(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing), Arrangement.SpaceEvenly) {
                     if (several) {
-                        IconAction(R.drawable.ic_back, "Предыдущее", Color.White) { stage.go(-1) }
-                        IconAction(R.drawable.ic_forward, "Следующее", Color.White) { stage.go(1) }
+                        IconAction(R.drawable.ic_back, "Предыдущее", Color.White, around.before) { stage.go(-1) }
+                        IconAction(R.drawable.ic_forward, "Следующее", Color.White, around.after) { stage.go(1) }
                     }
                 }
             }
@@ -289,7 +294,7 @@ private fun Trouble(text: String) = Column(Modifier.widthIn(max = 420.dp).paddin
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun MoviePage(model: AppModel, tile: Tile, current: Boolean, controls: Boolean, several: Boolean, start: Long, stage: Stage) {
+private fun MoviePage(model: AppModel, tile: Tile, current: Boolean, controls: Boolean, around: Around, start: Long, stage: Stage) {
     val context = LocalContext.current
     val view = LocalView.current
     val options by model.engine.options.state.collectAsStateWithLifecycle()
@@ -345,20 +350,20 @@ private fun MoviePage(model: AppModel, tile: Tile, current: Boolean, controls: B
         AnimatedVisibility(controls && movie != null, Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (tile.item.comment.isNotEmpty()) Comment(tile.item.comment)
-                if (movie != null) MovieControls(model, movie, options.videoRepeat, several, problem != null, stage)
+                if (movie != null) MovieControls(model, movie, options.videoRepeat, around, problem != null, stage)
             }
         }
     }
 }
 
 @Composable
-private fun MovieControls(model: AppModel, movie: Movie, repeat: Repeat, several: Boolean, broken: Boolean, stage: Stage) = Column(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 6.dp)) {
+private fun MovieControls(model: AppModel, movie: Movie, repeat: Repeat, around: Around, broken: Boolean, stage: Stage) = Column(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 6.dp)) {
     if (!broken) Row(verticalAlignment = Alignment.CenterVertically) { Rewind(movie.place, movie.length, Color.White, Modifier.weight(1f), movie::seekTo) }
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         RepeatAction(repeat, "видео", Color.White) { model.engine.options.update { it.copy(videoRepeat = Repeat.entries[(repeat.ordinal + 1) % Repeat.entries.size]) } }
-        IconAction(R.drawable.ic_previous, "Предыдущее", Color.White, several) { stage.go(-1) }
+        IconAction(R.drawable.ic_previous, "Предыдущее", Color.White, around.before) { stage.go(-1) }
         IconAction(if (movie.isPlaying) R.drawable.ic_pause else R.drawable.ic_play, if (movie.isPlaying) "Пауза" else "Играть", Color.White, !broken, onClick = movie::toggle)
-        IconAction(R.drawable.ic_next, "Следующее", Color.White, several) { stage.go(1) }
+        IconAction(R.drawable.ic_next, "Следующее", Color.White, around.after) { stage.go(1) }
         Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClickLabel = "Скорость", role = Role.Button, onClick = movie::turnSpeed), Alignment.Center) {
             Text(speedText(movie.speed), color = if (movie.speed == 1f) Color.White else skin.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
