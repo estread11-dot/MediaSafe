@@ -44,6 +44,10 @@ public sealed class Chats
 {
     private const long SupergroupBase = -1_000_000_000_000;
     private const int MaxPages = 20;
+    private const string SpareMark = ", запасная";
+
+    /// <summary>Длиннее названий групп Telegram не принимает.</summary>
+    private const int LongestTitle = 128;
 
     private readonly TdClient td;
     private readonly ConcurrentDictionary<long, JsonElement> chats = new();
@@ -91,7 +95,10 @@ public sealed class Chats
     public async Task<IReadOnlyList<ChatInfo>> List()
     {
         await LoadChats().ConfigureAwait(false);
-        return [.. chats.Values.Select(Describe).OfType<ChatInfo>().Where(chat => chat is { IsOpen: false, CanSend: true })
+        var all = chats.Values.Select(Describe).OfType<ChatInfo>().Where(chat => chat is { IsOpen: false, CanSend: true }).ToList();
+        // Запасная группа стоит рядом со своей основной. Выбирать её незачем: в ней только копии.
+        var spares = all.Select(chat => SpareTitle(chat.Title)).ToHashSet();
+        return [.. all.Where(chat => !spares.Contains(chat.Title))
             .OrderByDescending(chat => chat.Mine).ThenBy(chat => chat.Title, StringComparer.CurrentCultureIgnoreCase)];
     }
 
@@ -122,13 +129,16 @@ public sealed class Chats
     }
 
     /// <summary>Создаёт запасную группу и убирает её с глаз: в архив чатов и без уведомлений.</summary>
+    /// <param name="title">Название основной группы.</param>
     public async Task<ChatInfo> CreateReserve(string title)
     {
-        var chat = await Create(title, channel: false).ConfigureAwait(false);
+        var chat = await Create(SpareTitle(title), channel: false).ConfigureAwait(false);
         await Quietly("setChatNotificationSettings", ("chat_id", chat.Id), ("notification_settings", Td.Make("chatNotificationSettings", ("mute_for", int.MaxValue)))).ConfigureAwait(false);
         await Quietly("addChatToList", ("chat_id", chat.Id), ("chat_list", Td.Make("chatListArchive"))).ConfigureAwait(false);
         return chat;
     }
+
+    private static string SpareTitle(string title) => (title.Length > LongestTitle - SpareMark.Length ? title[..(LongestTitle - SpareMark.Length)] : title) + SpareMark;
 
     /// <summary>Запасная группа становится основной: получает её название и возвращается в общий список.</summary>
     public async Task Promote(long chatId, string title)

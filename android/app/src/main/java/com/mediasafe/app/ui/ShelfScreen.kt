@@ -54,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -71,13 +70,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mediasafe.app.R
+import com.mediasafe.app.storage.ShelfView
 import com.mediasafe.app.storage.SortBy
 import com.mediasafe.app.vault.Archive
-import com.mediasafe.app.vault.DocName
 import com.mediasafe.app.vault.ItemCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
+import java.time.LocalDate
 
 /** Материалы группы: категории вкладками сверху, плитки или список под ними. */
 @Composable
@@ -85,6 +85,7 @@ fun ShelfScreen(model: AppModel, archives: List<Archive>, place: Screen.Shelf) {
     val archive = archives.firstOrNull { it.chatId == place.chatId } ?: return LaunchedEffect(Unit) { model.back() }.let { }
     val live = archive.liveCategories
     val category = place.category?.takeIf { id -> id.isEmpty() || live.any { it.id == id } }
+    val options by model.engine.options.state.collectAsStateWithLifecycle()
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.chosen(it, archive.chatId, category.orEmpty()) }
 
     StatusIcons(false, !skin.dark)
@@ -95,21 +96,25 @@ fun ShelfScreen(model: AppModel, archives: List<Archive>, place: Screen.Shelf) {
                 model.search != null -> SearchLine(model)
                 else -> {
                     IconAction(R.drawable.ic_back, "Назад") { model.back() }
-                    Avatar(archive.title, circleOf(archive.chatId), 40.dp)
+                    GroupFace(model, archive, 40.dp)
                     BarTitle(archive.title, if (archive.items.isEmpty()) "пусто" else Words.items(archive.items.size), Modifier.weight(1f).padding(start = 12.dp))
                     IconAction(R.drawable.ic_search, "Поиск") { model.search = "" }
+                    if (options.view == ShelfView.FEED && archive.items.isNotEmpty()) IconAction(R.drawable.ic_calendar, "Календарь") {
+                        model.ask(Dialog.Calendar(Shelves.find(archives, archive.chatId, category, ""), LocalDate.now()))
+                    }
                     OrderMenu(model)
                 }
             }
         }
         if (model.search == null) Row(Modifier.fillMaxWidth().background(skin.bar).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
             Tab("Все", category == null) { model.turnTo(null) }
-            for (known in live) Tab(known.name, category == known.id) { model.turnTo(known.id) }
+            for (known in live) Tab(known.name, category == known.id, face = { CategoryFace(model, archive.chatId, archive.categories[known.id], 22.dp) }) { model.turnTo(known.id) }
             if (live.isNotEmpty() && archive.items.values.any { archive.categoryOf(it.card).isEmpty() }) Tab("Без категории", category == "") { model.turnTo("") }
-            Tab("+", false, "Новая категория") { model.askForCategory(archive.chatId) { model.turnTo(it) } }
+            Tab("+", false, label = "Новая категория") { model.askForCategory(archive.chatId) { model.turnTo(it) } }
         }
         StatusStrip(model)
-        ShelfGrid(model, archives, archive.chatId, category, Modifier.weight(1f))
+        MusicStrip(model)
+        ShelfItems(model, archives, archive.chatId, category, Modifier.weight(1f))
         // Строка ввода, как в чате: здесь вместо текста файлы.
         Row(Modifier.fillMaxWidth().background(skin.box).windowInsetsPadding(WindowInsets.navigationBars).height(54.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
@@ -130,15 +135,25 @@ fun ShelfScreen(model: AppModel, archives: List<Archive>, place: Screen.Shelf) {
     }
 }
 
+/** Лента, плитки или строки: что выбрано в меню. */
 @Composable
-private fun Tab(text: String, chosen: Boolean, label: String = text, onClick: () -> Unit) = Column(
+fun ShelfItems(model: AppModel, archives: List<Archive>, chatId: Long?, category: String?, modifier: Modifier = Modifier) {
+    val options by model.engine.options.state.collectAsStateWithLifecycle()
+    if (options.view == ShelfView.FEED) FeedList(model, archives, chatId, category, modifier) else ShelfGrid(model, archives, chatId, category, modifier)
+}
+
+@Composable
+private fun Tab(text: String, chosen: Boolean, label: String = text, face: (@Composable () -> Unit)? = null, onClick: () -> Unit) = Column(
     Modifier.clickable(role = Role.Tab, onClick = onClick).semantics {
         selected = chosen
         contentDescription = label
     }.padding(horizontal = 14.dp).height(44.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    Box(Modifier.weight(1f), Alignment.Center) { Text(text, color = skin.onBar.copy(alpha = if (chosen) 1f else 0.75f), fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1) }
+    Row(Modifier.weight(1f), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        face?.invoke()
+        Text(text, color = skin.onBar.copy(alpha = if (chosen) 1f else 0.75f), fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
     Box(Modifier.size(28.dp, 3.dp).background(if (chosen) skin.onBar else Color.Transparent, RoundedCornerShape(2.dp, 2.dp)))
 }
 
@@ -164,11 +179,13 @@ private fun OrderMenu(model: AppModel) {
     Box {
         IconAction(R.drawable.ic_more, "Порядок и вид") { open = true }
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem(
-                { Text(if (options.showAsList) "Показать плитками" else "Показать списком") }, { open = false; model.engine.options.update { it.copy(showAsList = !it.showAsList) } },
-                leadingIcon = { Icon(painterResource(if (options.showAsList) R.drawable.ic_grid else R.drawable.ic_list), null, Modifier.size(22.dp), skin.sub) },
+            for ((view, icon, title) in listOf(Triple(ShelfView.FEED, R.drawable.ic_feed, "Лентой"), Triple(ShelfView.TILES, R.drawable.ic_grid, "Плитками"), Triple(ShelfView.LIST, R.drawable.ic_list, "Списком"))) DropdownMenuItem(
+                { Text(title, color = if (options.view == view) skin.link else skin.ink) }, { open = false; model.engine.options.update { it.copy(view = view) } },
+                leadingIcon = { Icon(painterResource(icon), null, Modifier.size(22.dp), if (options.view == view) skin.link else skin.sub) },
             )
-            for ((sort, title) in listOf(SortBy.DATE to "По дате", SortBy.NAME to "По названию", SortBy.TYPE to "По типу", SortBy.SIZE to "По размеру")) DropdownMenuItem(
+            if (options.view == ShelfView.FEED) DropdownMenuItem({ Text("Фон ленты") }, { open = false; model.open(Screen.Papers) }, leadingIcon = { Icon(painterResource(R.drawable.ic_palette), null, Modifier.size(22.dp), skin.sub) })
+            // В ленте порядок всегда один: как добавляли.
+            if (options.view != ShelfView.FEED) for ((sort, title) in listOf(SortBy.DATE to "По дате", SortBy.NAME to "По названию", SortBy.TYPE to "По типу", SortBy.SIZE to "По размеру")) DropdownMenuItem(
                 { Text(title) },
                 {
                     open = false
@@ -191,6 +208,7 @@ private fun RowScope.PickedActions(model: AppModel) {
     }
     IconAction(R.drawable.ic_close, "Снять выбор") { model.picked.clear() }
     BarTitle("${tiles.size}", modifier = Modifier.weight(1f).padding(start = 8.dp))
+    if (tiles.size == 1) IconAction(R.drawable.ic_edit, "Сведения и правка") { model.ask(Dialog.Edit(tiles[0])) }
     IconAction(R.drawable.ic_folder, "Переместить в категорию") { model.ask(Dialog.Move(tiles)) }
     IconAction(R.drawable.ic_save, "Сохранить обычные копии") {
         model.app.goingAway()
@@ -239,15 +257,12 @@ class SavePlace(private val context: Context) {
 fun ShelfGrid(model: AppModel, archives: List<Archive>, chatId: Long?, category: String?, modifier: Modifier = Modifier) {
     val engine = model.engine
     val options by engine.options.state.collectAsStateWithLifecycle()
-    val outbox by engine.outbox.state.collectAsStateWithLifecycle()
-    val view by engine.uploader.view.collectAsStateWithLifecycle()
-    val refused by engine.uploader.refused.collectAsStateWithLifecycle()
+    val asList = options.view == ShelfView.LIST
+    val fates = rememberFates(model, archives)
     val search = model.search.orEmpty()
     val rows by produceState<List<ShelfRow>?>(null, archives, chatId, category, search, options) {
         value = withContext(Dispatchers.Default) { Shelves.lay(archives, chatId.takeIf { search.isBlank() }, category.takeIf { search.isBlank() }, search, options) }
     }
-    val waiting = remember(outbox) { outbox.flatMap { shipment -> shipment.files.mapNotNull { DocName.parse(it.name)?.id?.to(shipment) } }.toMap() }
-    val files = remember(archives) { archives.associate { it.chatId to it.files } }
     val shown = rows ?: return Box(modifier.fillMaxSize())
     val tiles = remember(shown) { shown.filterIsInstance<ShelfRow.Item>().map { it.tile } }
     if (tiles.isEmpty()) return Column(modifier.fillMaxSize().padding(40.dp), Arrangement.Center, Alignment.CenterHorizontally) {
@@ -258,8 +273,8 @@ fun ShelfGrid(model: AppModel, archives: List<Archive>, chatId: Long?, category:
     val state = rememberLazyGridState()
     LaunchedEffect(category, search, options.sort, options.sortBackwards) { state.scrollToItem(0) }
     LazyVerticalGrid(
-        if (options.showAsList) GridCells.Fixed(1) else GridCells.Adaptive(112.dp), modifier.fillMaxSize(), state, PaddingValues(bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(if (options.showAsList) 0.dp else 2.dp),
+        if (asList) GridCells.Fixed(1) else GridCells.Adaptive(112.dp), modifier.fillMaxSize(), state, PaddingValues(bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(if (asList) 0.dp else 2.dp),
     ) {
         items(
             shown,
@@ -271,21 +286,14 @@ fun ShelfGrid(model: AppModel, archives: List<Archive>, chatId: Long?, category:
                 is ShelfRow.Heading -> Text(row.text, Modifier.padding(16.dp, 12.dp, 16.dp, 6.dp), color = skin.link, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 is ShelfRow.Item -> {
                     val tile = row.tile
-                    val fate = model.fateOf(tile, waiting, view, refused.keys, files[tile.chatId].orEmpty())
+                    val fate = fates.of(tile)
                     val chosen = model.picked.containsKey(tile.key)
-                    val press = Modifier.combinedClickable(onLongClick = { model.toggle(tile) }) { if (model.picked.isEmpty()) model.openTile(tile, tiles) else model.toggle(tile) }
-                    if (options.showAsList) ListRow(model, tile, fate, chosen, press) else TileBox(model, tile, fate, chosen, press)
+                    val press = Modifier.combinedClickable(onLongClick = { model.toggle(tile) }) { model.press(tile, tiles) }
+                    if (asList) ListRow(model, tile, fate, chosen, press) else TileBox(model, tile, fate, chosen, press)
                 }
             }
         }
     }
-}
-
-@Composable
-private fun rememberThumb(model: AppModel, tile: Tile): ImageBitmap? {
-    if (tile.item.thumb == 0) return null
-    val picture by produceState(model.thumbNow(tile.held.file), tile.held.file) { if (value == null) value = model.thumb(tile.chatId, tile.held.file) }
-    return picture
 }
 
 @Composable
@@ -330,7 +338,7 @@ private fun ListRow(model: AppModel, tile: Tile, fate: Fate, chosen: Boolean, pr
 
 /** Кружок поверх миниатюры, пока материал не лежит в Telegram. */
 @Composable
-private fun Mark(fate: Fate, side: Int = 42) {
+fun Mark(fate: Fate, side: Int = 42) {
     val (icon, label) = when (fate) {
         Fate.Stored -> return
         Fate.Waiting -> R.drawable.ic_clock to "Ждёт отправки"

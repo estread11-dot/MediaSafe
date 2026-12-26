@@ -80,7 +80,10 @@ class Chats(private val td: TdClient) {
     /** Закрытые группы и каналы, куда можно складывать файлы. Свои первыми. */
     suspend fun list(): List<ChatInfo> {
         loadChats()
-        return chats.values.mapNotNull(::describe).filter { !it.isOpen && it.canSend }.sortedWith(compareByDescending<ChatInfo> { it.mine }.thenBy { it.title.lowercase() })
+        val all = chats.values.mapNotNull(::describe).filter { !it.isOpen && it.canSend }
+        // Запасная группа стоит рядом со своей основной. Выбирать её незачем: в ней только копии.
+        val titles = all.map { it.title }.toSet()
+        return all.filter { !it.title.endsWith(SPARE_MARK) || titles.none { title -> spareTitle(title) == it.title } }.sortedWith(compareByDescending<ChatInfo> { it.mine }.thenBy { it.title.lowercase() })
     }
 
     /**
@@ -116,9 +119,9 @@ class Chats(private val td: TdClient) {
         return chat.copy(autoDelete = 0)
     }
 
-    /** Создаёт запасную группу и убирает её с глаз: в архив чатов и без уведомлений. */
+    /** Создаёт запасную группу и убирает её с глаз: в архив чатов и без уведомлений. [title] — название основной. */
     suspend fun createReserve(title: String): ChatInfo {
-        val chat = create(title, channel = false)
+        val chat = create(spareTitle(title), channel = false)
         quietly("setChatNotificationSettings") {
             put("chat_id", chat.id)
             putTyped("notification_settings", "chatNotificationSettings") { put("mute_for", Int.MAX_VALUE) }
@@ -210,6 +213,11 @@ class Chats(private val td: TdClient) {
 
     private companion object {
         const val PAGES = 20
+
+        /** Длиннее названий групп Telegram не принимает. */
+        const val LONGEST_TITLE = 128
+        const val SPARE_MARK = ", запасная"
+        fun spareTitle(title: String) = title.take(LONGEST_TITLE - SPARE_MARK.length) + SPARE_MARK
 
         /** Номер чата супергруппы получается из её собственного номера вычитанием из этого числа. */
         const val SUPERGROUPS = -1_000_000_000_000L

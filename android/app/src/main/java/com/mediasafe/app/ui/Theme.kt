@@ -31,6 +31,14 @@ class Skin(
     val warnText: Color,
     val sky: Brush,
     val skyInk: Color,
+
+    /** Сообщение в ленте, подписи в нём и кружок у звука. */
+    val bubble: Color,
+    val bubbleSub: Color,
+    val bubbleAccent: Color,
+
+    /** Плашка с датой. */
+    val pill: Color,
 )
 
 private val Light = Skin(
@@ -38,6 +46,7 @@ private val Light = Skin(
     line = Color(0xFFE4E8EB), over = Color(0xFFF1F4F6), tile = Color(0xFFE9EFF3), accent = Color(0xFF40A7E3), link = Color(0xFF168ACD), red = Color(0xFFC73A33),
     green = Color(0xFF2B9458), warnSoft = Color(0xFFFFF4DB), warnText = Color(0xFF8A5A00),
     sky = Brush.linearGradient(listOf(Color(0xFFA9D6F0), Color(0xFFBFE1F3), Color(0xFFC8E6E2))), skyInk = Color(0x73FFFFFF),
+    bubble = Color(0xFFEFFDDE), bubbleSub = Color(0xFF5AA653), bubbleAccent = Color(0xFF5FBE67), pill = Color(0x804F8CB0),
 )
 
 private val Dark = Skin(
@@ -45,6 +54,7 @@ private val Dark = Skin(
     line = Color(0xFF141618), over = Color(0xFF2B2F32), tile = Color(0xFF2A2E31), accent = Color(0xFF3D9FDB), link = Color(0xFF64BEF3), red = Color(0xFFFF8D85),
     green = Color(0xFF4CC27E), warnSoft = Color(0xFF3B3324), warnText = Color(0xFFF2CD7F),
     sky = Brush.linearGradient(listOf(Color(0xFF15181A), Color(0xFF1A1E20), Color(0xFF202427))), skyInk = Color(0x14FFFFFF),
+    bubble = Color(0xFF31505F), bubbleSub = Color(0xFF93C9E6), bubbleAccent = Color(0xFF3D9FDB), pill = Color(0xB3101214),
 )
 
 private val LocalSkin = staticCompositionLocalOf { Light }

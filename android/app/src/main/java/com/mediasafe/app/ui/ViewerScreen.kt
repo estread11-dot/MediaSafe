@@ -1,22 +1,26 @@
 package com.mediasafe.app.ui
 
-import android.content.Context
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +28,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -35,22 +38,23 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -59,17 +63,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,61 +80,88 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.mediasafe.app.R
 import com.mediasafe.app.crypto.SealBrokenException
-import com.mediasafe.app.crypto.SealedReader
 import com.mediasafe.app.crypto.SourceException
+import com.mediasafe.app.media.Movie
 import com.mediasafe.app.media.Photos
-import com.mediasafe.app.media.SealedData
+import com.mediasafe.app.storage.Repeat
+import com.mediasafe.app.storage.ShelfView
 import com.mediasafe.app.telegram.TdError
 import com.mediasafe.app.vault.ItemType
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import kotlin.math.abs
+
+/** То, чем просмотр управляет, пока на экране видео или снимок. */
+private class Stage(val isZoomed: (Boolean) -> Unit, val turnControls: () -> Unit, val close: () -> Unit, val go: (Int) -> Unit, val nextVideo: () -> Unit)
 
 /**
- * Просмотр поверх всего. Расшифрованное живёт только в памяти: снимок целиком, а видео и звук кусками, по мере
- * того как их просит плеер. Закрыли просмотр — и расшифрованного больше нет.
+ * Просмотр поверх всего. Расшифрованное живёт только в памяти: снимок целиком, а видео кусками, по мере того
+ * как их просит плеер. Закрыли просмотр — и расшифрованного больше нет.
  */
 @Composable
 fun ViewerScreen(model: AppModel, viewing: Viewing) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val pager = rememberPagerState(viewing.start.coerceIn(viewing.tiles.indices)) { viewing.tiles.size }
     var controls by remember { mutableStateOf(true) }
     // Название и комментарий можно поправить прямо отсюда.
     val archives by model.engine.catalog.state.collectAsStateWithLifecycle()
+    val options by model.engine.options.state.collectAsStateWithLifecycle()
     fun fresh(tile: Tile) = archives?.firstOrNull { it.chatId == tile.chatId }?.items?.get(tile.item.id)?.let { tile.copy(held = it) } ?: tile
     val tile = fresh(viewing.tiles[pager.settledPage.coerceIn(viewing.tiles.indices)])
     var zoomed by remember { mutableStateOf(false) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(tile.item.mime)) { uri -> uri?.let { SavePlace(context).file(model, tile.item, tile.chatId, it) } }
-
-    BackHandler { model.viewing = null }
-    StatusIcons(false, false)
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(pager, Modifier.fillMaxSize(), key = { viewing.tiles.getOrNull(it)?.key ?: it }, userScrollEnabled = !zoomed, beyondViewportPageCount = 0) { page ->
-            val shown = fresh(viewing.tiles.getOrNull(page) ?: return@HorizontalPager)
-            if (shown.item.type == ItemType.PHOTO) PhotoPage(model, shown, page == pager.settledPage, { zoomed = it }) { controls = !controls }
-            else MediaPage(model, shown, page == pager.settledPage, controls) { controls = !controls }
+    val stage = remember(viewing) {
+        fun go(page: Int) {
+            if (page in viewing.tiles.indices) scope.launch { pager.animateScrollToPage(page) }
         }
-        AnimatedVisibility(controls, Modifier.align(Alignment.TopCenter), fadeIn(), fadeOut()) {
+        Stage(
+            isZoomed = { zoomed = it }, turnControls = { controls = !controls }, close = { model.viewing = null }, go = { go(pager.settledPage + it) },
+            nextVideo = {
+                // После последнего снова первое.
+                val total = viewing.tiles.size
+                (1..total).map { (pager.settledPage + it) % total }.firstOrNull { viewing.tiles[it].item.type == ItemType.VIDEO }?.let { scope.launch { pager.scrollToPage(it) } }
+            },
+        )
+    }
+
+    // Видео здесь со звуком, поэтому музыка на это время замолкает.
+    LaunchedEffect(tile.item.type) { if (tile.item.type == ItemType.VIDEO) model.app.music.hold(true) }
+    DisposableEffect(Unit) { onDispose { model.app.music.hold(false) } }
+
+    BackHandler { stage.close() }
+    StatusIcons(false, false)
+    // Просмотр закрывается и движением вниз или вверх, как в Telegram.
+    val fall = remember { Animatable(0f) }
+    var height by remember { mutableFloatStateOf(1f) }
+    val drag = rememberDraggableState { by -> scope.launch { fall.snapTo(fall.value + by) } }
+    Box(
+        Modifier.fillMaxSize().onSizeChanged { height = it.height.toFloat() }.background(Color.Black.copy(alpha = 1f - (abs(fall.value) / height).coerceIn(0f, 1f) * 0.8f))
+            .draggable(drag, Orientation.Vertical, enabled = !zoomed, onDragStopped = { speed -> if (abs(fall.value) > height / 7 || abs(speed) > 2600 && abs(fall.value) > height / 30) stage.close() else fall.animateTo(0f) }),
+    ) {
+        HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer { translationY = fall.value }, key = { viewing.tiles.getOrNull(it)?.key ?: it }, userScrollEnabled = !zoomed, beyondViewportPageCount = 0) { page ->
+            val shown = fresh(viewing.tiles.getOrNull(page) ?: return@HorizontalPager)
+            val current = page == pager.settledPage
+            if (shown.item.type == ItemType.PHOTO) PhotoPage(model, shown, current, controls, viewing.tiles.size > 1, stage)
+            else MoviePage(model, shown, current, controls, viewing.tiles.size > 1, if (page == viewing.start) viewing.from else 0, stage)
+        }
+        AnimatedVisibility(controls && fall.value == 0f, Modifier.align(Alignment.TopCenter), fadeIn(), fadeOut()) {
             Row(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing).padding(4.dp, 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconAction(R.drawable.ic_back, "Закрыть просмотр", Color.White) { model.viewing = null }
+                IconAction(R.drawable.ic_back, "Закрыть просмотр", Color.White, onClick = stage.close)
                 Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                     Text(tile.item.name, color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text((if (viewing.tiles.size > 1) "${pager.settledPage + 1}/${viewing.tiles.size} · " else "") + Words.moment(tile.item.created), color = Color(0xB3FFFFFF), fontSize = 13.sp, maxLines = 1)
                 }
+                if (model.search != null || options.view != ShelfView.FEED) IconAction(R.drawable.ic_feed, "Показать в ленте", Color.White) { model.showInFeed(tile) }
                 IconAction(R.drawable.ic_edit, "Сведения и правка", Color.White) { model.ask(Dialog.Edit(tile)) }
                 IconAction(R.drawable.ic_save, "Сохранить обычную копию", Color.White) {
                     model.app.goingAway()
@@ -151,10 +181,16 @@ private sealed interface Opened {
     class Failed(val text: String, val damaged: Boolean) : Opened
 }
 
-private fun explain(error: Exception, missing: Boolean) = if (missing) "Этого файла пока нет в Telegram. Возможно, другое устройство ещё не закончило отправку." else Messages.of(error)
+private fun explain(error: IOException) = if ((error as? SourceException)?.cause.let { it is TdError && it.code == 404 }) "Этого файла пока нет в Telegram. Возможно, другое устройство ещё не закончило отправку." else Messages.of(error)
+
+/** Попал ли палец в саму картинку, а не в чёрное поле вокруг. */
+private fun isInside(point: Offset, place: IntSize, ratio: Float): Boolean {
+    val width = minOf(place.width.toFloat(), place.height * ratio)
+    return abs(point.x - place.width / 2f) <= width / 2 && abs(point.y - place.height / 2f) <= width / ratio / 2
+}
 
 @Composable
-private fun PhotoPage(model: AppModel, tile: Tile, current: Boolean, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
+private fun PhotoPage(model: AppModel, tile: Tile, current: Boolean, controls: Boolean, several: Boolean, stage: Stage) {
     val state by produceState<Opened>(Opened.Loading, tile.key) {
         value = try {
             val picture = withContext(Dispatchers.IO) {
@@ -173,21 +209,23 @@ private fun PhotoPage(model: AppModel, tile: Tile, current: Boolean, onZoom: (Bo
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
-            Opened.Failed(explain(e, (e as? SourceException)?.cause.let { it is TdError && it.code == 404 }), e is SealBrokenException)
+            Opened.Failed(explain(e), e is SealBrokenException)
         }
     }
-    val preview by produceState(model.thumbNow(tile.held.file), tile.key) { if (value == null) value = model.thumb(tile.chatId, tile.held.file) }
+    val preview by produceState(model.sharpNow(tile) ?: model.thumbNow(tile.held.file), tile.key) { if (value == null) value = model.thumb(tile.chatId, tile.held.file) }
     val shown = (state as? Opened.Photo)?.picture ?: preview.takeIf { (state as? Opened.Failed)?.damaged != true }
     var scale by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
     var place by remember { mutableStateOf(IntSize.Zero) }
+    var ratio by remember { mutableFloatStateOf(tile.ratio) }
+    SideEffect { shown?.let { ratio = it.width.toFloat() / it.height } }
     LaunchedEffect(current) {
         if (!current) {
             scale = 1f
             shift = Offset.Zero
         }
     }
-    LaunchedEffect(scale > 1.01f, current) { if (current) onZoom(scale > 1.01f) }
+    LaunchedEffect(scale > 1.01f, current) { if (current) stage.isZoomed(scale > 1.01f) }
     fun settle(next: Float, by: Offset) {
         scale = next.coerceIn(1f, 8f)
         val (x, y) = place.width * (scale - 1) / 2 to place.height * (scale - 1) / 2
@@ -198,7 +236,7 @@ private fun PhotoPage(model: AppModel, tile: Tile, current: Boolean, onZoom: (Bo
             .pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = { point ->
                     if (scale > 1.01f) settle(1f, Offset.Zero) else settle(3f, (Offset(size.width / 2f, size.height / 2f) - point) * 2f)
-                }) { onTap() }
+                }) { point -> if (scale > 1.01f || isInside(point, place, ratio)) stage.turnControls() else stage.close() }
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -223,13 +261,24 @@ private fun PhotoPage(model: AppModel, tile: Tile, current: Boolean, onZoom: (Bo
             is Opened.Failed -> Trouble(now.text)
             is Opened.Photo -> Unit
         }
-        if (tile.item.comment.isNotEmpty() && scale <= 1.01f) Comment(tile.item.comment, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp))
+        AnimatedVisibility(controls && scale <= 1.01f && (several || tile.item.comment.isNotEmpty()), Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (tile.item.comment.isNotEmpty()) Comment(tile.item.comment)
+                Row(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing), Arrangement.SpaceEvenly) {
+                    if (several) {
+                        IconAction(R.drawable.ic_back, "Предыдущее", Color.White) { stage.go(-1) }
+                        IconAction(R.drawable.ic_forward, "Следующее", Color.White) { stage.go(1) }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun Comment(text: String, modifier: Modifier) = Text(
-    text, modifier.widthIn(max = 520.dp).background(Color(0x99000000), RoundedCornerShape(12.dp)).padding(14.dp, 9.dp), color = Color.White, fontSize = 15.sp, lineHeight = 20.sp, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
+private fun Comment(text: String) = Text(
+    text, Modifier.padding(16.dp, 0.dp, 16.dp, 12.dp).widthIn(max = 520.dp).background(Color(0x99000000), RoundedCornerShape(12.dp)).padding(14.dp, 9.dp),
+    color = Color.White, fontSize = 15.sp, lineHeight = 20.sp, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
 )
 
 @Composable
@@ -238,143 +287,109 @@ private fun Trouble(text: String) = Column(Modifier.widthIn(max = 420.dp).paddin
     Text(text, color = Color.White, fontSize = 15.5.sp, lineHeight = 21.sp, textAlign = TextAlign.Center)
 }
 
-/** Плеер, который читает зашифрованный материал прямо из памяти. */
 @OptIn(UnstableApi::class)
-private class Playing(context: Context, val reader: SealedReader, from: Long) {
-    var failed by mutableStateOf<String?>(null)
-    var video by mutableStateOf(VideoSize.UNKNOWN)
-    var playing by mutableStateOf(false)
-    var waiting by mutableStateOf(true)
-    var length by mutableStateOf(0L)
-    var place by mutableStateOf(0L)
-
-    val player: ExoPlayer = ExoPlayer.Builder(context).build().apply {
-        setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
-        setHandleAudioBecomingNoisy(true)
-        addListener(object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                failed = when (val reason = reader.failure) {
-                    is SealBrokenException -> Messages.of(reason)
-                    is SourceException -> explain(reason, (reason.cause as? TdError)?.code == 404)
-                    else -> "Телефон не умеет проигрывать такую запись. Лучше всего подходят MP4 с видео H.264 и MP3. Можно сохранить обычную копию и открыть её в другой программе."
-                }
-            }
-
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                video = videoSize
-            }
-
-            override fun onEvents(player: Player, events: Player.Events) = look()
-        })
-        setMediaSource(ProgressiveMediaSource.Factory(SealedData.Factory(reader)).createMediaSource(MediaItem.Builder().setUri("safe://item").setMimeType(null).build()))
-        if (from > 0) seekTo(from)
-        prepare()
-        playWhenReady = from == 0L
-    }
-
-    fun look() {
-        playing = player.isPlaying || player.playWhenReady && player.playbackState == Player.STATE_BUFFERING
-        waiting = player.playbackState == Player.STATE_BUFFERING
-        length = player.duration.takeIf { it != C.TIME_UNSET } ?: 0
-        place = player.currentPosition
-    }
-
-    fun toggle() {
-        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-        if (player.isPlaying) player.pause() else player.play()
-    }
-
-    fun close() {
-        // Плеер может ждать данных из сети: сначала будим его, потом прощаемся.
-        reader.close()
-        player.release()
-    }
-}
-
 @Composable
-private fun MediaPage(model: AppModel, tile: Tile, current: Boolean, controls: Boolean, onTap: () -> Unit) {
+private fun MoviePage(model: AppModel, tile: Tile, current: Boolean, controls: Boolean, several: Boolean, start: Long, stage: Stage) {
     val context = LocalContext.current
-    var now by remember { mutableStateOf<Playing?>(null) }
-    var trouble by remember { mutableStateOf("") }
     val view = LocalView.current
-    var from by remember { mutableLongStateOf(0L) }
+    val options by model.engine.options.state.collectAsStateWithLifecycle()
+    var now by remember { mutableStateOf<Movie?>(null) }
+    var trouble by remember { mutableStateOf("") }
+    var from by remember { mutableLongStateOf(start) }
+    var returned by remember { mutableStateOf(false) }
     // Плеер живёт, только пока страница на экране, а приложение открыто.
     LifecycleStartEffect(tile.key, current) {
         if (current) try {
-            now = Playing(context, model.engine.originals.open(tile.chatId, tile.item), from)
+            // Кто вернулся в приложение, сам решит, когда продолжить.
+            now = Movie(context, model.engine.originals.open(tile.chatId, tile.item), from, muted = false, play = !returned)
         } catch (e: IOException) {
             trouble = Messages.of(e)
         }
         onStopOrDispose {
-            // Кто вернулся в приложение, продолжит с того же места, а кто пролистал, начнёт сначала.
-            from = if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) 0 else now?.player?.currentPosition ?: 0
-            now?.close()
+            now?.let { movie ->
+                movie.look()
+                // Кто вернулся в приложение, продолжит с того же места, а кто пролистал, начнёт сначала.
+                returned = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                from = if (returned) movie.place else 0
+                model.videos.remember(tile, movie.place)
+                movie.close()
+            }
             now = null
         }
     }
-    val playing = now
-    LaunchedEffect(playing) {
-        while (playing != null) {
-            playing.look()
+    val movie = now
+    LaunchedEffect(movie) {
+        while (movie != null) {
+            movie.look()
             delay(200)
         }
     }
-    DisposableEffect(playing?.playing) {
-        view.keepScreenOn = playing?.playing == true && tile.item.type == ItemType.VIDEO
+    SideEffect {
+        movie?.isLooping = options.videoRepeat == Repeat.ONE
+        movie?.finished = { if (options.videoRepeat == Repeat.ALL) stage.nextVideo() }
+    }
+    DisposableEffect(movie?.isPlaying) {
+        view.keepScreenOn = movie?.isPlaying == true
         onDispose { view.keepScreenOn = false }
     }
     val preview by produceState(model.thumbNow(tile.held.file), tile.key) { if (value == null) value = model.thumb(tile.chatId, tile.held.file) }
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onTap() } }, Alignment.Center) {
-        val size = playing?.video ?: VideoSize.UNKNOWN
-        if (tile.item.type == ItemType.VIDEO) {
-            if (playing != null && playing.failed == null) {
-                val ratio = if (size.width > 0 && size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else if (tile.item.width > 0) tile.item.width.toFloat() / tile.item.height else 16 / 9f
-                AndroidView({ TextureView(it) }, Modifier.fitting(ratio).semantics { contentDescription = "Видео ${tile.item.name}" }, update = { playing.player.setVideoTextureView(it) })
-            }
-            if (size == VideoSize.UNKNOWN) preview?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-        } else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(22.dp)) {
-            Box(Modifier.size(160.dp).background(circleOf(4L), CircleShape), Alignment.Center) { Icon(painterResource(R.drawable.ic_audio), null, Modifier.size(72.dp), Color.White) }
-            Text(tile.item.name, Modifier.padding(horizontal = 32.dp), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
-        }
-        val problem = playing?.failed ?: trouble.ifEmpty { null }
-        if (problem != null) Trouble(problem) else if (playing?.waiting != false && current) Box(Modifier.size(56.dp).background(Color(0x99000000), CircleShape), Alignment.Center) { Ring(null, 44.dp) }
-        AnimatedVisibility(controls && playing != null && problem == null, Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) {
+    val size = movie?.size ?: VideoSize.UNKNOWN
+    val ratio = if (size.width > 0 && size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else tile.ratio
+    var place by remember { mutableStateOf(IntSize.Zero) }
+    val shape by androidx.compose.runtime.rememberUpdatedState(ratio)
+    Box(Modifier.fillMaxSize().onSizeChanged { place = it }.pointerInput(Unit) { detectTapGestures { point -> if (isInside(point, place, shape)) stage.turnControls() else stage.close() } }, Alignment.Center) {
+        if (movie != null && movie.trouble == null) AndroidView({ TextureView(it) }, Modifier.fitting(ratio).semantics { contentDescription = "Видео ${tile.item.name}" }, update = movie::showOn)
+        if (movie?.hasFrame != true) preview?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+        val problem = movie?.trouble?.let(::explain) ?: trouble.ifEmpty { null }
+        if (problem != null) Trouble(problem) else if (movie?.isWaiting != false && current) Box(Modifier.size(56.dp).background(Color(0x99000000), CircleShape), Alignment.Center) { Ring(null, 44.dp) }
+        AnimatedVisibility(controls && movie != null, Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (tile.item.comment.isNotEmpty()) Comment(tile.item.comment, Modifier.padding(16.dp, 0.dp, 16.dp, 12.dp))
-                if (playing != null) PlayerControls(playing)
+                if (tile.item.comment.isNotEmpty()) Comment(tile.item.comment)
+                if (movie != null) MovieControls(model, movie, options.videoRepeat, several, problem != null, stage)
             }
         }
     }
 }
 
-/** Самый большой прямоугольник с таким отношением сторон, который помещается на экране. */
-private fun Modifier.fitting(ratio: Float) = layout { measurable, room ->
-    val width = minOf(room.maxWidth, (room.maxHeight * ratio).toInt())
-    val place = measurable.measure(Constraints.fixed(width, minOf(room.maxHeight, (width / ratio).toInt())))
-    layout(place.width, place.height) { place.place(0, 0) }
+@Composable
+private fun MovieControls(model: AppModel, movie: Movie, repeat: Repeat, several: Boolean, broken: Boolean, stage: Stage) = Column(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 6.dp)) {
+    if (!broken) Row(verticalAlignment = Alignment.CenterVertically) { Rewind(movie.place, movie.length, Color.White, Modifier.weight(1f), movie::seekTo) }
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        RepeatAction(repeat, "видео", Color.White) { model.engine.options.update { it.copy(videoRepeat = Repeat.entries[(repeat.ordinal + 1) % Repeat.entries.size]) } }
+        IconAction(R.drawable.ic_previous, "Предыдущее", Color.White, several) { stage.go(-1) }
+        IconAction(if (movie.isPlaying) R.drawable.ic_pause else R.drawable.ic_play, if (movie.isPlaying) "Пауза" else "Играть", Color.White, !broken, onClick = movie::toggle)
+        IconAction(R.drawable.ic_next, "Следующее", Color.White, several) { stage.go(1) }
+        Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClickLabel = "Скорость", role = Role.Button, onClick = movie::turnSpeed), Alignment.Center) {
+            Text(speedText(movie.speed), color = if (movie.speed == 1f) Color.White else skin.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
 }
 
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
+private fun speedText(speed: Float) = "%.2f".format(speed).trimEnd('0').trimEnd(',', '.') + "×"
+
+/** Повтор: выключен, одна запись по кругу или все подряд. */
 @Composable
-private fun PlayerControls(playing: Playing) {
+fun RepeatAction(repeat: Repeat, what: String, tint: Color, onClick: () -> Unit) = IconAction(
+    if (repeat == Repeat.ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat,
+    when (repeat) {
+        Repeat.OFF -> "Повтор выключен"
+        Repeat.ONE -> "По кругу одно и то же $what"
+        Repeat.ALL -> "Включается следующее $what"
+    },
+    if (repeat == Repeat.OFF) tint else skin.accent, onClick = onClick,
+)
+
+/** Ползунок с временем. Пока его тащат, запись не перематывается на каждое движение: каждая перемотка требует новых данных. */
+@Composable
+fun Rewind(place: Long, whole: Long, ink: Color, modifier: Modifier, seek: (Long) -> Unit) {
     var dragged by remember { mutableStateOf<Float?>(null) }
-    Row(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing).heightIn(min = 58.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconAction(if (playing.playing) R.drawable.ic_pause else R.drawable.ic_play, if (playing.playing) "Пауза" else "Играть", Color.White, onClick = playing::toggle)
-        val length = playing.length.coerceAtLeast(1)
-        // Пока ползунок тащат, не перематываем на каждое движение: каждая перемотка требует новых данных.
-        Slider(
-            dragged ?: (playing.place.toFloat() / length).coerceIn(0f, 1f), { dragged = it }, Modifier.weight(1f).padding(horizontal = 6.dp).semantics { contentDescription = "Перемотка" },
-            onValueChangeFinished = {
-                dragged?.let { playing.player.seekTo((it * length).toLong()) }
-                playing.look()
-                dragged = null
-            },
-            thumb = { Box(Modifier.size(16.dp).background(skin.accent, CircleShape)) },
-            track = { state ->
-                // Тонкая линия, как в Telegram.
-                Box(Modifier.fillMaxWidth().height(3.dp).background(Color(0x59FFFFFF), CircleShape)) { Box(Modifier.fillMaxWidth(state.value).height(3.dp).background(skin.accent, CircleShape)) }
-            },
-        )
-        Text(Words.length((dragged?.times(length)?.toDouble() ?: playing.place.toDouble()) / 1000) + " / " + Words.length(playing.length / 1000.0), Modifier.padding(horizontal = 8.dp), color = Color.White, fontSize = 13.sp)
+    val length = whole.coerceAtLeast(1)
+    Row(modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(Words.length((dragged?.times(length)?.toDouble() ?: place.toDouble()) / 1000), Modifier.padding(horizontal = 8.dp), color = ink, fontSize = 13.sp)
+        ThinSlider(dragged ?: (place.toFloat() / length).coerceIn(0f, 1f), "Перемотка", Modifier.weight(1f).padding(horizontal = 4.dp), ink, { dragged = it }) {
+            dragged?.let { seek((it * length).toLong()) }
+            dragged = null
+        }
+        Text(Words.length(whole / 1000.0), Modifier.padding(horizontal = 8.dp), color = ink, fontSize = 13.sp)
     }
 }

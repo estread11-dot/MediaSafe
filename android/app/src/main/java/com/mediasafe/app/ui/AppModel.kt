@@ -10,17 +10,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mediasafe.app.App
 import com.mediasafe.app.media.PhotoUnreadableException
 import com.mediasafe.app.media.Photos
+import com.mediasafe.app.media.Song
 import com.mediasafe.app.media.UriSource
-import com.mediasafe.app.storage.ErrorLog
+import com.mediasafe.app.papers.Painted
+import com.mediasafe.app.papers.PaperView
 import com.mediasafe.app.storage.LockState
+import com.mediasafe.app.storage.ShelfView
 import com.mediasafe.app.storage.Theme
 import com.mediasafe.app.telegram.ChatInfo
 import com.mediasafe.app.telegram.TdError
+import com.mediasafe.app.vault.Archive
+import com.mediasafe.app.vault.CategoryCard
+import com.mediasafe.app.vault.Held
 import com.mediasafe.app.vault.ItemCard
 import com.mediasafe.app.vault.ItemType
 import com.mediasafe.app.work.Draft
@@ -41,7 +48,9 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.OutputStream
+import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.util.Base64
 
 sealed interface Screen {
     data object Home : Screen
@@ -50,6 +59,7 @@ sealed interface Screen {
     data class Shelf(val chatId: Long, val category: String?) : Screen
     data object Camera : Screen
     data object Settings : Screen
+    data object Papers : Screen
 }
 
 /** Окошко поверх экрана. */
@@ -58,7 +68,12 @@ sealed interface Dialog {
 
     /** [seen] вызывается, когда окошко закрыл сам пользователь, а не замок. */
     class Info(val title: String, val text: String, val seen: () -> Unit = {}) : Dialog
-    class CategoryName(val title: String, val accept: String, val before: String, val taken: List<String>, val save: (String) -> Unit) : Dialog
+
+    /** Новая категория или правка прежней. [save] получает название, эмодзи и картинку: null — картинку не меняли. */
+    class Category(val chatId: Long, val before: Held<CategoryCard>?, val taken: List<String>, val save: suspend (String, String, ByteArray?) -> Unit) : Dialog
+    class Calendar(val tiles: List<Tile>, val start: LocalDate) : Dialog
+    data object Insurance : Dialog
+    data object Player : Dialog
     class Edit(val tile: Tile) : Dialog
     class Move(val tiles: List<Tile>) : Dialog
     class Import(val files: List<UriSource>, val chatId: Long, val category: String) : Dialog
@@ -69,8 +84,8 @@ sealed interface Dialog {
     class Saving(val job: Job) : Dialog
 }
 
-/** Что открыто в просмотрщике. */
-class Viewing(val tiles: List<Tile>, val start: Int)
+/** Что открыто в просмотрщике. [from] — с какого места продолжить видео, миллисекунды. */
+class Viewing(val tiles: List<Tile>, val start: Int, val from: Long = 0)
 
 /** Состояние одного материала. */
 sealed interface Fate {
@@ -94,6 +109,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val picked = mutableStateMapOf<String, Tile>()
     val collapsed = mutableStateMapOf<Long, Boolean>()
 
+    /** Куда ленте надо перейти. Она сама забудет об этом, когда перейдёт. */
+    var leap by mutableStateOf<Leap?>(null)
+    val videos = FeedVideos(this)
+
+    /** Нарисованный фон ленты: для какого он размера и из чего. */
+    class Backdrop(val view: PaperView, val size: IntSize, val painted: Painted)
+
+    var painted by mutableStateOf<Backdrop?>(null)
+
     /** Короткая надпись внизу экрана. */
     var notice by mutableStateOf("")
 
@@ -107,12 +131,22 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val thumbs = object : LruCache<String, ImageBitmap>(48 shl 20) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
+
+    /** Крупные снимки для ленты. Их немного: каждый занимает в памяти мегабайты. */
+    private val sharp = object : LruCache<String, ImageBitmap>(72 shl 20) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
     private val loading = Semaphore(6)
+    private val sharpening = Semaphore(2)
 
     init {
         viewModelScope.launch {
             engine.lock.state.collect { if (it != LockState.OPEN) forget() }
         }
+        engine.reserve.restored = { chatId, count ->
+            viewModelScope.launch { engine.catalog.find(chatId)?.let { notice = "Возвращаю удалённое в Telegram: ${Words.items(count)}. Группа «${it.title}»." } }
+        }
+        app.music.trouble = { song, reason -> if (engine.catalog.state.value != null) notice = "«${song.item.name}»: ${Messages.of(reason)}" }
         viewModelScope.launch {
             // Итог мог прийти, пока архив был заперт. Тогда он ждёт, чтобы его увидели.
             combine(engine.importer.report, engine.catalog.state) { report, archives -> report.takeIf { archives != null } }.distinctUntilChanged().collect { if (it != null) report(it) }
@@ -122,12 +156,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Архив заперли: на экране и в памяти ничего расшифрованного остаться не должно. */
     private fun forget() {
         viewing = null
+        videos.forget()
+        leap = null
         dialogs.clear()
         picked.clear()
         search = null
         notice = ""
         cameraNote = ""
         thumbs.evictAll()
+        sharp.evictAll()
+        // Фоном мог стоять собственный снимок.
+        if (painted?.view?.paper?.mine == true) painted = null
         screens.clear()
         screens += Screen.Home
     }
@@ -192,6 +231,28 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun faceKeyOf(archive: Archive) = "face/${archive.chatId}/${archive.faceKey}"
+
+    /** Логотип группы. Null, если его нет. */
+    suspend fun face(archive: Archive): ImageBitmap? {
+        if (archive.face.isEmpty()) return null
+        return thumbNow(faceKeyOf(archive)) ?: withContext(Dispatchers.Default) { decode(Base64.getDecoder().decode(archive.face), 200)?.also { thumbs.put(faceKeyOf(archive), it) } }
+    }
+
+    fun sharpNow(tile: Tile): ImageBitmap? = sharp[tile.key]
+
+    /** Снимок для ленты, резче миниатюры. Null, если оригинала на телефоне нет: ради ленты он не скачивается. */
+    suspend fun sharp(tile: Tile): ImageBitmap? = sharp[tile.key] ?: if (tile.item.size > LARGEST_SHARP) null else sharpening.withPermit {
+        withContext(Dispatchers.IO) {
+            try {
+                if (!engine.originals.isHere(tile.item)) null
+                else engine.originals.open(tile.chatId, tile.item).use { reader -> reader.readAll().let { data -> decode(data, 1080).also { data.fill(0) } } }?.also { if (engine.lock.key() != null) sharp.put(tile.key, it) }
+            } catch (_: IOException) {
+                null
+            }
+        }
+    }
+
     suspend fun thumb(draft: SealedItem): ImageBitmap? {
         val key = "draft/${draft.item.id}"
         return thumbs[key] ?: withContext(Dispatchers.Default) { if (draft.thumb.isEmpty()) null else decode(draft.thumb, 240)?.also { thumbs.put(key, it) } }
@@ -228,10 +289,37 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (picked.remove(tile.key) == null) picked[tile.key] = tile
     }
 
-    fun openTile(tile: Tile, all: List<Tile>) {
-        if (tile.item.type == ItemType.FILE) return ask(Dialog.Edit(tile))
-        val media = all.filter { it.item.type != ItemType.FILE }
-        viewing = Viewing(media, media.indexOfFirst { it.key == tile.key }.coerceAtLeast(0))
+    /** Нажатие: пока что-то выбирают, отмечает, а в остальное время открывает. */
+    fun press(tile: Tile, all: List<Tile>) = if (picked.isEmpty()) openTile(tile, all) else toggle(tile)
+
+    /** @param all всё, что рядом: просмотр и музыка пойдут дальше по этому списку. */
+    fun openTile(tile: Tile, all: List<Tile>) = when (tile.item.type) {
+        ItemType.FILE -> ask(Dialog.Edit(tile))
+        ItemType.AUDIO -> listen(tile, all)
+        else -> {
+            val media = all.filter { it.item.type == ItemType.PHOTO || it.item.type == ItemType.VIDEO }
+            viewing = Viewing(media, media.indexOfFirst { it.key == tile.key }.coerceAtLeast(0), videos.placeOf(tile))
+        }
+    }
+
+    private fun listen(tile: Tile, all: List<Tile>) {
+        if (app.music.view.value?.song?.key == tile.key) return app.music.toggle().let { }
+        val songs = all.filter { it.item.type == ItemType.AUDIO }
+        try {
+            app.music.play(songs.map { Song(it.chatId, it.item) }, songs.indexOfFirst { it.key == tile.key }.coerceAtLeast(0))
+        } catch (_: IOException) {
+            // Архив заперли в ту же секунду.
+        }
+    }
+
+    /** Показывает материал в ленте, среди того, что добавили в тот же день. */
+    fun showInFeed(tile: Tile) {
+        viewing = null
+        search = null
+        engine.options.update { it.copy(view = ShelfView.FEED) }
+        if (screens.last() is Screen.Shelf) screens.removeAt(screens.lastIndex)
+        screens += Screen.Shelf(tile.chatId, null)
+        leap = Leap.ToItem(tile.key)
     }
 
     suspend fun edit(tile: Tile, name: String, category: String, comment: String, created: OffsetDateTime) = withContext(Dispatchers.IO) {
@@ -354,22 +442,28 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     fun askForCategory(chatId: Long, done: (String) -> Unit = {}) {
         val archive = engine.catalog.find(chatId) ?: return
-        ask(Dialog.CategoryName("Новая категория", "Создать", "", archive.liveCategories.map { it.name }) { name ->
-            guarded { done(engine.addCategory(chatId, name)) }
+        ask(Dialog.Category(chatId, null, archive.liveCategories.map { it.name }) { name, icon, picture ->
+            val id = engine.addCategory(chatId, name, icon, picture ?: ByteArray(0))
+            withContext(Dispatchers.Main) { done(id) }
         })
     }
 
-    fun askToRename(chatId: Long, id: String) {
+    fun askToChange(chatId: Long, id: String) {
         val archive = engine.catalog.find(chatId) ?: return
-        val card = archive.liveCategories.firstOrNull { it.id == id } ?: return
-        ask(Dialog.CategoryName("Переименовать категорию", "Сохранить", card.name, archive.liveCategories.map { it.name }) { name ->
-            guarded { engine.changeCategory(chatId, id) { it.copy(name = name) } }
-        })
+        val held = archive.categories[id]?.takeIf { !it.card.gone } ?: return
+        ask(Dialog.Category(chatId, held, archive.liveCategories.map { it.name }) { name, icon, picture -> engine.changeCategory(chatId, id, picture) { it.copy(name = name, icon = icon) } })
     }
 
     fun askToRemoveCategory(chatId: Long, id: String, name: String) = ask(
         Dialog.Question("Убрать категорию «$name»?", "Сами материалы останутся в архиве, просто без категории.", "Убрать") {
             withContext(Dispatchers.IO) { engine.changeCategory(chatId, id) { it.copy(gone = true) } }
+        },
+    )
+
+    /** Группу удалили в самом Telegram. Архив переезжает в запасную. */
+    fun askToRescue(chatId: Long, title: String) = ask(
+        Dialog.Question("Восстановить «$title»?", "Группы больше нет, но в запасной лежит копия каждого файла. Она станет основной, а для неё заведётся новая запасная. Ничего скачивать не придётся.", "Восстановить") {
+            withContext(Dispatchers.IO) { engine.rescue(chatId) }
         },
     )
 
@@ -380,22 +474,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         },
     )
 
-    private fun guarded(work: suspend () -> Unit) {
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { work() }
-            } catch (e: IOException) {
-                ErrorLog.write("Категория", e)
-                ask(Dialog.Info("Не получилось", Messages.of(e)))
-            } catch (e: TdError) {
-                ask(Dialog.Info("Не получилось", Messages.of(e)))
-            } catch (_: IllegalStateException) {
-                // Архив заперли в ту же секунду.
-            }
-        }
+    fun setDark(dark: Boolean) = engine.options.update { it.copy(theme = if (dark) Theme.DARK else Theme.LIGHT) }
+
+    /** Человек сам запер архив. Музыка тоже умолкает: пока она играет, ключ от песен лежит в памяти. */
+    fun lock() {
+        app.music.stop()
+        engine.lock.lock()
     }
 
-    fun setDark(dark: Boolean) = engine.options.update { it.copy(theme = if (dark) Theme.DARK else Theme.LIGHT) }
-    fun lock() = engine.lock.lock()
-
+    private companion object {
+        /** Крупнее снимок ради ленты в память не читается. */
+        const val LARGEST_SHARP = 30L shl 20
+    }
 }

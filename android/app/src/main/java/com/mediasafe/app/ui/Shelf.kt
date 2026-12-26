@@ -8,11 +8,15 @@ import com.mediasafe.app.vault.Held
 import com.mediasafe.app.vault.ItemCard
 import com.mediasafe.app.vault.ItemType
 import java.time.LocalDate
+import java.time.ZoneId
 
 /** Материал на экране. */
 data class Tile(val chatId: Long, val held: Held<ItemCard>, val category: String) {
     val item: ItemCard get() = held.card
     val key: String get() = "$chatId/${item.id}"
+
+    /** Название в ленте. У песни расширение ни к чему. */
+    val title: String get() = item.comment.ifEmpty { if (item.type == ItemType.AUDIO) item.name.substringBeforeLast('.') else item.name }.replace('\n', ' ')
 
     /** Комментарий говорит больше, чем имя файла. */
     val caption: String get() = item.comment.ifEmpty { item.name }.replace('\n', ' ')
@@ -44,17 +48,34 @@ object Shelves {
      *
      * @param category номер категории, пустая строка — без категории, null — все.
      */
-    fun lay(archives: List<Archive>, chatId: Long?, category: String?, search: String, options: Options, today: LocalDate = LocalDate.now()): List<ShelfRow> {
+    fun find(archives: List<Archive>, chatId: Long?, category: String?, search: String, today: LocalDate = LocalDate.now()): List<Tile> {
+        // «2 января 2027» ищется как день, а не как три слова: двойка есть и в самом 2027.
+        val named = Words.parseDay(search, today)
         val words = Words.plain(search).split(' ').filter { it.isNotEmpty() }
-        val found = archives.filter { chatId == null || it.chatId == chatId }.flatMap { archive ->
+        fun isFrom(tile: Tile) = named != null && listOf(tile.added.toLocalDate(), tile.item.created.atZoneSameInstant(ZoneId.systemDefault()).toLocalDate()).any { day ->
+            if (named.anyYear) day.month == named.day.month && day.dayOfMonth == named.day.dayOfMonth else day == named.day
+        }
+        return archives.filter { chatId == null || it.chatId == chatId }.flatMap { archive ->
             archive.items.values.mapNotNull { held ->
-                val own = archive.categoryOf(held.card)
-                if (category != null && own != category) return@mapNotNull null
-                val name = archive.categories[own]?.card?.name.orEmpty()
-                val fits = words.isEmpty() || Words.plain("${held.card.name}\n${held.card.comment}\n$name\n${held.card.type.title}\n${Words.spoken(held.card.created, today)}").let { text -> words.all { it in text } }
-                if (fits) Tile(archive.chatId, held, name) else null
+                val place = archive.categoryOf(held.card)
+                if (category != null && place != category) return@mapNotNull null
+                val name = archive.categories[place]?.card?.name.orEmpty()
+                val tile = Tile(archive.chatId, held, name)
+                val own = "${held.card.name}\n${held.card.comment}\n$name"
+                val fits = when {
+                    words.isEmpty() -> true
+                    // Сами даты здесь не годятся: «12 января» заканчивается так же, как «2 января».
+                    named != null -> isFrom(tile) || words.joinToString(" ") in Words.plain(own)
+                    else -> Words.plain("$own\n${held.card.type.title}\n${Words.spoken(held.card.created, today)}\n${Words.spoken(held.card.addedAt, today)}").let { text -> words.all { it in text } }
+                }
+                if (fits) tile else null
             }
         }
+    }
+
+    /** То же самое плитками или строками. */
+    fun lay(archives: List<Archive>, chatId: Long?, category: String?, search: String, options: Options, today: LocalDate = LocalDate.now()): List<ShelfRow> {
+        val found = find(archives, chatId, category, search, today)
         val order: Comparator<Tile> = when (options.sort) {
             SortBy.DATE -> compareByDescending { it.item.created.toInstant() }
             SortBy.NAME -> Comparator { a, b -> naturally(a.item.name, b.item.name) }

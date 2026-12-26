@@ -49,6 +49,9 @@ public sealed class ReserveTests : LabTests
         var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4");
         var reserve = ReserveOf(device, chat);
         Assert.Equal(("Мой архив, запасная", true), (reserve.Title, reserve.Archived));
+        // В списке групп для выбора её нет, а чужая группа с похожим названием есть.
+        Cloud.AddChat("Канистра, запасная");
+        Assert.Equal(["Канистра, запасная", "Мой архив"], (await device.Engine.Chats.List()).Select(known => known.Title));
         // Три отправки: два материала по два файла и карточка о запасной группе.
         Assert.Equal(5, device.Td.RequestsOf("sendMessage").Count);
         await Pack(device, chat, Source("Ещё одна.jpg"));

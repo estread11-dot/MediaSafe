@@ -58,7 +58,9 @@ import com.mediasafe.app.R
 import com.mediasafe.app.telegram.ChatInfo
 import com.mediasafe.app.telegram.SignIn
 import com.mediasafe.app.vault.Archive
+import com.mediasafe.app.vault.CategoryCard
 import com.mediasafe.app.vault.DocName
+import com.mediasafe.app.vault.Held
 import com.mediasafe.app.work.UploadView
 import kotlinx.coroutines.launch
 
@@ -73,6 +75,7 @@ fun HomeScreen(model: AppModel, archives: List<Archive>) {
     val online by engine.account.online.collectAsStateWithLifecycle()
     val places by engine.places.collectAsStateWithLifecycle()
     val outbox by engine.outbox.state.collectAsStateWithLifecycle()
+    val reserves by engine.reserve.views.collectAsStateWithLifecycle()
     fun closing(work: () -> Unit): () -> Unit = {
         scope.launch { drawer.close() }
         work()
@@ -93,6 +96,7 @@ fun HomeScreen(model: AppModel, archives: List<Archive>) {
                     }
                     Spacer(Modifier.height(8.dp))
                     RowAction(R.drawable.ic_group, "Добавить группу", onClick = closing { model.ask(Dialog.Picker) })
+                    RowAction(R.drawable.ic_shield, "Страховка от удаления", onClick = closing { model.ask(Dialog.Insurance) })
                     RowAction(R.drawable.ic_key, "Ключ восстановления", onClick = closing { model.ask(Dialog.Recovery) })
                     RowAction(R.drawable.ic_eye, "Что видит Telegram", onClick = closing { model.ask(Dialog.Privacy) })
                     RowAction(R.drawable.ic_settings, "Настройки", onClick = closing { model.open(Screen.Settings) })
@@ -120,8 +124,9 @@ fun HomeScreen(model: AppModel, archives: List<Archive>) {
                 } else SearchLine(model)
             }
             StatusStrip(model)
+            MusicStrip(model)
             if (!model.search.isNullOrBlank()) {
-                ShelfGrid(model, archives, null, null)
+                ShelfItems(model, archives, null, null)
                 return@Column
             }
             Box(Modifier.weight(1f)) {
@@ -132,6 +137,14 @@ fun HomeScreen(model: AppModel, archives: List<Archive>) {
                             TextAction("Сохранить") { model.ask(Dialog.Recovery) }
                         }
                     }
+                    val risky = archives.any { it.isComplete && (it.reserveId == 0L || reserves[it.chatId]?.isLost == true) && !(places.containsKey(it.chatId) && places[it.chatId] == null) }
+                    if (options.keySaved && !options.noInsurance && risky) item {
+                        Row(Modifier.fillMaxWidth().background(skin.warnSoft).padding(start = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Note("Архив можно случайно удалить в самом Telegram", Modifier.weight(1f), color = skin.warnText)
+                            TextAction("Застраховать") { model.ask(Dialog.Insurance) }
+                            IconAction(R.drawable.ic_close, "Не предлагать", skin.warnText) { engine.options.update { it.copy(noInsurance = true) } }
+                        }
+                    }
                     for (archive in archives) {
                         val open = model.collapsed[archive.chatId] != true
                         item(archive.chatId) {
@@ -139,8 +152,8 @@ fun HomeScreen(model: AppModel, archives: List<Archive>) {
                         }
                         if (!open) continue
                         val counts = archive.items.values.groupingBy { archive.categoryOf(it.card) }.eachCount()
-                        items(archive.liveCategories, key = { "${archive.chatId}/${it.id}" }) { category -> CategoryRow(model, archive.chatId, category.id, category.name, counts[category.id] ?: 0) }
-                        if (archive.liveCategories.isNotEmpty() && "" in counts) item("${archive.chatId}/") { CategoryRow(model, archive.chatId, "", "Без категории", counts.getValue("")) }
+                        items(archive.liveCategories, key = { "${archive.chatId}/${it.id}" }) { category -> CategoryRow(model, archive.chatId, archive.categories[category.id], counts[category.id] ?: 0) }
+                        if (archive.liveCategories.isNotEmpty() && "" in counts) item("${archive.chatId}/") { CategoryRow(model, archive.chatId, null, counts.getValue("")) }
                         item("${archive.chatId}/+") {
                             Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { model.askForCategory(archive.chatId) }.heightIn(min = 46.dp).padding(start = 34.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(painterResource(R.drawable.ic_add), null, Modifier.size(22.dp), skin.link)
@@ -179,7 +192,7 @@ private fun GroupRow(model: AppModel, archive: Archive, known: Boolean, info: Ch
             Arrangement.spacedBy(12.dp),
             Alignment.CenterVertically,
         ) {
-            Avatar(archive.title, circleOf(archive.chatId), 54.dp)
+            GroupFace(model, archive, 54.dp)
             Column(Modifier.weight(1f)) {
                 Text(archive.title, color = skin.ink, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
@@ -199,19 +212,21 @@ private fun GroupRow(model: AppModel, archive: Archive, known: Boolean, info: Ch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CategoryRow(model: AppModel, chatId: Long, id: String, name: String, count: Int) {
+private fun CategoryRow(model: AppModel, chatId: Long, held: Held<CategoryCard>?, count: Int) {
+    val id = held?.card?.id.orEmpty()
+    val name = held?.card?.name ?: "Без категории"
     var menu by remember { mutableStateOf(false) }
     Box {
         Row(
-            Modifier.fillMaxWidth().combinedClickable(onLongClick = { menu = id.isNotEmpty() }) { model.open(Screen.Shelf(chatId, id)) }.heightIn(min = 48.dp).padding(start = 34.dp, end = 18.dp),
+            Modifier.fillMaxWidth().combinedClickable(onLongClick = { menu = id.isNotEmpty() }) { model.open(Screen.Shelf(chatId, id)) }.heightIn(min = 50.dp).padding(start = 28.dp, end = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(22.dp).background(if (id.isEmpty()) androidx.compose.ui.graphics.SolidColor(Color(0xFFA9B4BD)) else circleOf(id), CircleShape))
-            Text(name, Modifier.weight(1f).padding(start = 26.dp), color = skin.ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            CategoryFace(model, chatId, held, 34.dp)
+            Text(name, Modifier.weight(1f).padding(start = 20.dp), color = skin.ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (count > 0) Text("$count", color = skin.sub, fontSize = 14.sp)
         }
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem({ Text("Переименовать") }, { menu = false; model.askToRename(chatId, id) })
+            DropdownMenuItem({ Text("Название и значок") }, { menu = false; model.askToChange(chatId, id) })
             DropdownMenuItem({ Text("Убрать категорию") }, { menu = false; model.askToRemoveCategory(chatId, id, name) })
         }
     }
@@ -241,9 +256,12 @@ fun StatusStrip(model: AppModel) {
     val current = outbox.firstOrNull { it.id == view.current }
     val doing = import
     val fading = archives.orEmpty().firstOrNull { (places[it.chatId]?.autoDelete ?: 0) > 0 }
+    // Группу удалили в самом Telegram, но у неё есть запасная.
+    val gone = archives.orEmpty().firstOrNull { it.reserveId != 0L && places.containsKey(it.chatId) && places[it.chatId] == null }
     // Записанное видео не переехало в архив: не хватило места.
     val stuck = recordings > 0 && encrypting == 0
     val (title, text, share) = when {
+        gone != null -> Triple("Группу «${gone.title}» удалили!", "Материалы целы: они лежат в запасной группе", 0f)
         fading != null -> Triple("Архив сотрётся сам!", "Выключите в Telegram автоудаление в группе «${fading.title}»: сообщения исчезнут ${Words.after(places[fading.chatId]?.autoDelete ?: 0)}.", 0f)
         doing?.waiting == true -> Triple("Жду места в памяти телефона", "Освободится, когда уйдёт зашифрованное. Осталось: ${Words.files(doing.total - doing.number + 1)}", 0f)
         stuck -> Triple("Не поместилось в архив: $recordings видео", "Оно не пропало. Освободите место в телефоне", 0f)
@@ -266,7 +284,7 @@ fun StatusStrip(model: AppModel) {
         drafts.isNotEmpty() -> Triple("Снято, но не отправлено: ${drafts.size}", "Лежит в камере", 0f)
         else -> return
     }
-    val alarm = fading != null || stuck || refused.isNotEmpty() && import == null
+    val alarm = gone != null || fading != null || stuck || refused.isNotEmpty() && import == null
     Column(Modifier.fillMaxWidth().background(skin.over)) {
         Row(Modifier.padding(start = 18.dp, end = 4.dp).heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
@@ -274,6 +292,7 @@ fun StatusStrip(model: AppModel) {
                 if (text.isNotEmpty()) Text(text, color = skin.sub, fontSize = 13.sp, maxLines = if (fading != null) 4 else 1, overflow = TextOverflow.Ellipsis)
             }
             when {
+                gone != null -> TextAction("Восстановить") { model.askToRescue(gone.chatId, gone.title) }
                 fading != null -> Unit
                 stuck && doing?.waiting != true -> TextAction("Ещё раз") { scope.launch { model.app.settleRecordings() } }
                 doing != null -> TextAction("Отменить") { engine.importer.cancel() }

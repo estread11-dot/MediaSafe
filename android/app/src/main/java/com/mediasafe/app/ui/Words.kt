@@ -3,7 +3,9 @@ package com.mediasafe.app.ui
 import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.Month
 import java.time.OffsetDateTime
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -58,6 +60,41 @@ object Words {
             here.toLocalDate() == today.minusDays(1) -> "вчера, $clock"
             else -> here.format(pattern(if (here.year == today.year) "d MMMM, HH:mm" else "d MMMM yyyy, HH:mm"))
         }
+    }
+
+    fun clock(time: LocalDateTime): String = time.format(pattern("HH:mm"))
+
+    /** Дата посреди ленты: «26 декабря», а для прошлых лет ещё и год. */
+    fun day(day: LocalDate, today: LocalDate = LocalDate.now()): String = day.format(pattern(if (day.year == today.year) "d MMMM" else "d MMMM yyyy"))
+
+    /** Заголовок календаря: «Декабрь 2026». */
+    fun monthAndYear(month: YearMonth): String = "${month.month.getDisplayName(TextStyle.FULL_STANDALONE, russian).replaceFirstChar { it.uppercase(russian) }} ${month.year}"
+
+    /** День, который назвали словами. [anyYear] — год не сказали. */
+    data class NamedDay(val day: LocalDate, val anyYear: Boolean)
+
+    private val months = Month.entries.associateBy { plain(it.getDisplayName(TextStyle.FULL, russian)) } + Month.entries.associateBy { plain(it.getDisplayName(TextStyle.FULL_STANDALONE, russian)) }
+
+    /**
+     * Понимает день, как бы его ни написали: «2 января», «2 января 2027», «2.01», «02.01.2027». Год без
+     * указания — тот, в котором этот день был в последний раз.
+     */
+    fun parseDay(text: String, today: LocalDate = LocalDate.now()): NamedDay? {
+        val words = plain(text).trim().trimEnd('.').replace(" года", "").replace(Regex(" г\\.?$"), "")
+        val digits = Regex("""(\d{1,2})\.(\d{1,2})(?:\.(\d{4}|\d{2}))?""").matchEntire(words)
+        val spoken = Regex("""(\d{1,2})\s+(\p{L}+)(?:\s+(\d{4}))?""").matchEntire(words)
+        val (day, month, year) = when {
+            digits != null -> digits.destructured.let { (d, m, y) -> Triple(d.toInt(), m.toInt(), y) }
+            spoken != null -> spoken.destructured.let { (d, m, y) -> Triple(d.toInt(), months[m]?.value ?: return null, y) }
+            else -> return null
+        }
+        fun at(year: Int) = try {
+            LocalDate.of(year, month, day)
+        } catch (_: DateTimeException) {
+            null
+        }
+        if (year.isNotEmpty()) return at(year.toInt().let { if (it < 100) 2000 + it else it })?.let { NamedDay(it, anyYear = false) }
+        return (today.year downTo today.year - 4).firstNotNullOfOrNull { at(it)?.takeIf { past -> past <= today } }?.let { NamedDay(it, anyYear = true) }
     }
 
     /** Заголовок над плитками: «Декабрь», а для прошлых лет ещё и год. */

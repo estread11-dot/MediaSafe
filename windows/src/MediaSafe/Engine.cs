@@ -238,9 +238,7 @@ public sealed class Engine
     public async Task Insure(long chatId)
     {
         if (Catalog.Find(chatId) is not { } archive || archive.ReserveId != 0 && !Reserve.ViewOf(chatId).IsLost) return;
-        const string mark = ", запасная";
-        var title = archive.Title.Length > 128 - mark.Length ? archive.Title[..(128 - mark.Length)] : archive.Title;
-        var reserve = await Chats.CreateReserve(title + mark).ConfigureAwait(false);
+        var reserve = await Chats.CreateReserve(archive.Title).ConfigureAwait(false);
         Catalog.Change(chatId, known => known with { Copies = known.Copies.Clear() });
         Packer.Send(chatId, new ReserveCard { Id = ReserveCard.Only, Chat = reserve.Id }, []);
         await Reserve.Begin(chatId).ConfigureAwait(false);

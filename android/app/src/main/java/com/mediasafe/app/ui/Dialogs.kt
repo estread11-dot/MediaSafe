@@ -2,6 +2,7 @@ package com.mediasafe.app.ui
 
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -10,7 +11,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -29,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -37,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -48,15 +54,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.mediasafe.app.R
 import com.mediasafe.app.media.Kinds
+import com.mediasafe.app.media.Photos
 import com.mediasafe.app.storage.ArchiveLock
+import com.mediasafe.app.telegram.Refusal
 import com.mediasafe.app.telegram.TdError
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.CategoryCard
+import com.mediasafe.app.work.ReserveView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,28 +79,31 @@ fun Dialogs(model: AppModel) {
         val close = { model.close(dialog) }
         when (dialog) {
             is Dialog.Question -> Ask(dialog, close)
-            is Dialog.Info -> Box(dialog.title, close, { TextAction("Понятно", onClick = close) }) { Note(dialog.text, color = skin.ink) }
-            is Dialog.CategoryName -> NameBox(dialog, close)
+            is Dialog.Info -> DialogBox(dialog.title, close, { TextAction("Понятно", onClick = close) }) { Note(dialog.text, color = skin.ink) }
+            is Dialog.Category -> CategoryBox(model, dialog, close)
+            is Dialog.Calendar -> CalendarBox(model, dialog.tiles, dialog.start, close)
+            Dialog.Insurance -> InsuranceBox(model, close)
+            Dialog.Player -> MusicBox(model, close)
             is Dialog.Edit -> EditBox(model, dialog.tile, close)
             is Dialog.Move -> MoveBox(model, dialog.tiles, close)
             is Dialog.Import -> ImportBox(model, dialog, close)
-            Dialog.Picker -> Box("Добавить группу или канал", close) {
+            Dialog.Picker -> DialogBox("Добавить группу или канал", close) {
                 Picker {
                     model.connect(it)
                     close()
                 }
             }
-            Dialog.Privacy -> Box("Что видит Telegram", close, { TextAction("Понятно", onClick = close) }) { Privacy() }
+            Dialog.Privacy -> DialogBox("Что видит Telegram", close, { TextAction("Понятно", onClick = close) }) { Privacy() }
             Dialog.Recovery -> RecoveryBox(model, close)
             Dialog.Password -> PasswordBox(model, close)
-            is Dialog.Saving -> Box("Сохраняю обычную копию", close, { TextAction("Отмена", onClick = close) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            is Dialog.Saving -> DialogBox("Сохраняю обычную копию", close, { TextAction("Отмена", onClick = close) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         }
     }
 }
 
 /** Окошко поверх экрана. Длинное прокручивается, а кнопки внизу остаются на виду. */
 @Composable
-private fun Box(title: String, close: () -> Unit, buttons: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) = Window(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+fun DialogBox(title: String, close: () -> Unit, buttons: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) = Window(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
     Box(Modifier.fillMaxWidth().imePadding().padding(18.dp), Alignment.Center) {
         Column(Modifier.widthIn(max = 460.dp).clip(RoundedCornerShape(16.dp)).background(skin.box)) {
             Text(title, Modifier.padding(22.dp, 20.dp, 22.dp, 10.dp).semantics { heading() }, color = skin.ink, fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
@@ -135,7 +148,7 @@ private fun Progress(doing: Doing) {
 private fun Ask(question: Dialog.Question, close: () -> Unit) {
     val doing = remember { Doing() }
     val scope = rememberCoroutineScope()
-    Box(question.title, { if (!doing.busy) close() }, {
+    DialogBox(question.title, { if (!doing.busy) close() }, {
         TextAction("Отмена", enabled = !doing.busy, onClick = close)
         TextAction(question.accept, color = if (question.danger) skin.red else skin.link, enabled = !doing.busy) { scope.launch { if (doing.run(question.work)) close() } }
     }) {
@@ -144,28 +157,118 @@ private fun Ask(question: Dialog.Question, close: () -> Unit) {
     }
 }
 
+private val icons = listOf(
+    "🦊", "🐶", "🐱", "🐻", "🐰", "🐦", "🐟", "🐝", "🌲", "🌸", "🍁", "❄", "☀", "🌙", "⭐", "🔥",
+    "❤", "🎁", "🎂", "🎉", "🎵", "🎬", "📷", "🎮", "📁", "📄", "📚", "✏", "💼", "🔧", "🏠", "🚗",
+    "✈", "⛵", "🏔", "🏖", "⛪", "✝", "🕯", "🌹", "⚽", "🎨", "👶", "👪", "👤", "💰", "🔑", "🔒",
+)
+
+/** Название и значок категории. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun NameBox(dialog: Dialog.CategoryName, close: () -> Unit) {
-    var name by remember { mutableStateOf(dialog.before) }
-    var error by remember { mutableStateOf("") }
-    val save = {
-        val wanted = name.trim()
-        when {
-            wanted.isEmpty() -> error = "Напишите название."
-            wanted != dialog.before && dialog.taken.any { it.equals(wanted, ignoreCase = true) } -> error = "Категория «$wanted» уже есть."
-            else -> {
-                if (wanted != dialog.before) dialog.save(wanted)
-                close()
+private fun CategoryBox(model: AppModel, dialog: Dialog.Category, close: () -> Unit) {
+    val before = dialog.before?.card
+    val doing = remember { Doing() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var name by remember { mutableStateOf(before?.name.orEmpty()) }
+    var icon by remember { mutableStateOf(before?.icon.orEmpty()) }
+    // Null, пока картинку не трогали. Пустая — картинку убрали.
+    var picture by remember { mutableStateOf<ByteArray?>(null) }
+    val old by produceState<ImageBitmap?>(null) { value = dialog.before?.takeIf { it.card.thumb > 0 }?.let { model.thumb(dialog.chatId, it.file) } }
+    val shown = remember(picture, old) { picture.let { if (it == null) old else if (it.isEmpty()) null else Photos.open(it).asImageBitmap() } }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            doing.run {
+                picture = withContext(Dispatchers.IO) { Photos.square(context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IOException(), 256) }
+                icon = ""
             }
         }
     }
-    Box(dialog.title, close, {
-        TextAction("Отмена", onClick = close)
-        TextAction(dialog.accept, onClick = save)
+    val save = {
+        val wanted = name.trim()
+        when {
+            wanted.isEmpty() -> doing.error = "Напишите название."
+            wanted != before?.name && dialog.taken.any { it.equals(wanted, ignoreCase = true) } -> doing.error = "Категория «$wanted» уже есть."
+            else -> scope.launch { if (doing.run { withContext(Dispatchers.IO) { dialog.save(wanted, icon, picture) } }) close() }
+        }
+        Unit
+    }
+    DialogBox(if (before == null) "Новая категория" else "Название и значок", { if (!doing.busy) close() }, {
+        TextAction("Отмена", enabled = !doing.busy, onClick = close)
+        TextAction(if (before == null) "Создать" else "Сохранить", enabled = !doing.busy, onClick = save)
     }) {
-        Field(name, "Название", hint = "Например, Лисы", onDone = save) { name = it.take(100) }
-        Note("Название тоже шифруется, Telegram его не увидит.")
-        ErrorText(error)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Face(icon.ifEmpty { initialOf(name.ifBlank { "?" }) }, circleOf(before?.id ?: "новая"), 60.dp, shown)
+            Field(name, "Название", Modifier.weight(1f), hint = "Например, Лисы", onDone = save) { name = it.take(100) }
+        }
+        FlowRow(maxItemsInEachRow = 8) {
+            for (sign in icons) Box(Modifier.weight(1f).aspectRatio(1f).clip(CircleShape).background(if (icon == sign) skin.accent.copy(alpha = 0.3f) else Color.Transparent).clickable(role = Role.Button) {
+                icon = sign
+                picture = ByteArray(0)
+            }, Alignment.Center) { Text(sign, fontSize = 23.sp) }
+        }
+        Row {
+            TextAction("Своя картинка") {
+                model.app.goingAway()
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            if (icon.isNotEmpty() || shown != null) TextAction("Просто буква") {
+                icon = ""
+                picture = ByteArray(0)
+            }
+        }
+        Note("Название и значок тоже шифруются, Telegram их не увидит.")
+        Progress(doing)
+    }
+}
+
+/** Страховка от случайного удаления: у каких групп есть запасная и всё ли в неё скопировано. */
+@Composable
+private fun InsuranceBox(model: AppModel, close: () -> Unit) {
+    val archives by model.engine.catalog.state.collectAsStateWithLifecycle()
+    val views by model.engine.reserve.views.collectAsStateWithLifecycle()
+    val doing = remember { Doing() }
+    val scope = rememberCoroutineScope()
+    DialogBox("Страховка от удаления", { if (!doing.busy) close() }) {
+        Note("В самом Telegram файлы архива легко удалить случайно, и запретить это нельзя. Но приложение может завести вторую закрытую группу, запасную, и копировать в неё каждый файл.", color = skin.ink)
+        Note("Удалили что-то в Telegram, и приложение вернёт это из запасной группы. А то, что вы удалите здесь, исчезнет отовсюду.", color = skin.ink)
+        Note("Копии делает сам Telegram, интернет на них не тратится. Запасная группа лежит в архиве чатов, её не трогайте: если удалить обе группы, вернуть ничего не получится.")
+        for (archive in archives.orEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+            val view = views[archive.chatId] ?: ReserveView()
+            val insured = archive.reserveId != 0L
+            val trouble = insured && (view.isLost || view.trouble != null)
+            GroupFace(model, archive, 42.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(archive.title, color = skin.ink, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(insuranceState(insured, view), color = if (trouble) skin.red else if (insured) skin.green else skin.sub, fontSize = 13.5.sp, lineHeight = 18.sp)
+            }
+            if (!insured || view.isLost) TextAction(if (insured) "Завести новую" else "Застраховать", enabled = !doing.busy) {
+                scope.launch {
+                    doing.run {
+                        withContext(Dispatchers.IO) { model.engine.insure(archive.chatId) }
+                        model.engine.options.update { it.copy(noInsurance = false) }
+                    }
+                }
+            } else TextAction("Отключить", enabled = !doing.busy) {
+                model.ask(Dialog.Question("Отключить страховку «${archive.title}»?", "Новые файлы больше не будут копироваться, а удалённое в самом Telegram не вернётся. Запасная группа останется, удалить её можно в Telegram.", "Отключить") {
+                    withContext(Dispatchers.IO) { model.engine.uninsure(archive.chatId) }
+                })
+            }
+        }
+        Progress(doing)
+    }
+}
+
+private fun insuranceState(insured: Boolean, view: ReserveView): String {
+    val trouble = view.trouble
+    return when {
+        !insured -> "Не застрахована"
+        view.isLost -> "Запасной группы больше нет"
+        trouble?.reason == Refusal.Reason.BUSY -> "Telegram просит подождать, осталось скопировать ${Words.files(view.left)}"
+        trouble != null -> "Копирование стоит. ${Messages.of(trouble)}"
+        view.left > 0 -> "Копирую, осталось ${Words.files(view.left)}"
+        else -> "Застрахована, запасная копия есть у всего"
     }
 }
 
@@ -207,7 +310,7 @@ private fun EditBox(model: AppModel, tile: Tile, close: () -> Unit) {
     var category by remember { mutableStateOf(archive.categoryOf(item)) }
     var date by remember { mutableStateOf(Words.typed(item.created)) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(item.mime)) { uri -> uri?.let { SavePlace(context).file(model, item, tile.chatId, it) } }
-    Box("Сведения", { if (!doing.busy) close() }, {
+    DialogBox("Сведения", { if (!doing.busy) close() }, {
         TextAction("Отмена", enabled = !doing.busy, onClick = close)
         TextAction("Сохранить", enabled = !doing.busy) {
             // Поле показывает минуты, а в карточке есть и секунды: пока дату не трогали, она остаётся прежней.
@@ -241,8 +344,8 @@ private fun MoveBox(model: AppModel, tiles: List<Tile>, close: () -> Unit) {
     val doing = remember { Doing() }
     val scope = rememberCoroutineScope()
     val archive = model.engine.catalog.find(tiles.first().chatId) ?: return
-    if (tiles.any { it.chatId != archive.chatId }) return Box("Материалы из разных групп", close) { Note("Перемещать можно только материалы одной группы: у каждой свои категории.", color = skin.ink) }
-    Box(if (tiles.size == 1) "Переместить «${tiles[0].item.name}»" else "Переместить ${Words.items(tiles.size)}", { if (!doing.busy) close() }, { TextAction("Отмена", enabled = !doing.busy, onClick = close) }) {
+    if (tiles.any { it.chatId != archive.chatId }) return DialogBox("Материалы из разных групп", close) { Note("Перемещать можно только материалы одной группы: у каждой свои категории.", color = skin.ink) }
+    DialogBox(if (tiles.size == 1) "Переместить «${tiles[0].item.name}»" else "Переместить ${Words.items(tiles.size)}", { if (!doing.busy) close() }, { TextAction("Отмена", enabled = !doing.busy, onClick = close) }) {
         for ((id, name) in listOf("" to "Без категории") + archive.liveCategories.map { it.id to it.name }) {
             Row(Modifier.fillMaxWidth().clickable(!doing.busy, role = Role.Button) {
                 scope.launch {
@@ -269,7 +372,7 @@ private fun ImportBox(model: AppModel, dialog: Dialog.Import, close: () -> Unit)
     var comment by remember { mutableStateOf("") }
     var date by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    Box(if (files.size == 1) "Добавить файл" else "Добавить ${Words.files(files.size)}", close, {
+    DialogBox(if (files.size == 1) "Добавить файл" else "Добавить ${Words.files(files.size)}", close, {
         TextAction("Отмена", onClick = close)
         TextAction("Зашифровать и отправить") {
             val created = if (date.isBlank()) null else Words.parseDate(date)
@@ -341,7 +444,7 @@ private fun RecoveryBox(model: AppModel, close: () -> Unit) {
         }
         Unit
     }
-    if (text.isEmpty()) return Box("Ключ восстановления", close, {
+    if (text.isEmpty()) return DialogBox("Ключ восстановления", close, {
         TextAction("Отмена", onClick = close)
         TextAction("Показать", enabled = !doing.busy, onClick = show)
     }) {
@@ -349,7 +452,7 @@ private fun RecoveryBox(model: AppModel, close: () -> Unit) {
         SecretField(password, "Пароль архива", onDone = show) { password = it }
         Progress(doing)
     }
-    Box("Ключ восстановления", close, {
+    DialogBox("Ключ восстановления", close, {
         TextAction("Код прочитан") {
             remembered()
             close()
@@ -382,10 +485,10 @@ private fun PasswordBox(model: AppModel, close: () -> Unit) {
     var next by remember { mutableStateOf("") }
     var again by remember { mutableStateOf("") }
     var done by remember { mutableStateOf(false) }
-    if (done) return Box("Пароль сменён", close, { TextAction("Понятно", onClick = close) }) {
+    if (done) return DialogBox("Пароль сменён", close, { TextAction("Понятно", onClick = close) }) {
         Note("Файл с ключом восстановления, который вы сохранили раньше, открывается прежним паролем. Сохраните новый, чтобы не путаться.", color = skin.ink)
     }
-    Box("Сменить пароль архива", { if (!doing.busy) close() }, {
+    DialogBox("Сменить пароль архива", { if (!doing.busy) close() }, {
         TextAction("Отмена", enabled = !doing.busy, onClick = close)
         TextAction("Сменить", enabled = !doing.busy) {
             when {

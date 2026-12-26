@@ -9,8 +9,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import com.mediasafe.app.media.Music
 import com.mediasafe.app.media.Probe
 import com.mediasafe.app.media.UriSource
+import com.mediasafe.app.papers.PaperPainter
 import com.mediasafe.app.storage.KeystoreCipher
 import com.mediasafe.app.storage.LockState
 import com.mediasafe.app.storage.WorkCipher
@@ -56,6 +58,7 @@ class App : Application() {
         ).also { engine ->
             engine.importer.finder = { place -> if (place.isEmpty()) null else UriSource(this, Uri.parse(place)) }
             engine.importer.forgotten = ::giveBack
+            engine.papers.canRead = PaperPainter::canRead
         }
     }
 
@@ -66,6 +69,7 @@ class App : Application() {
     /** Сколько снятого шифруется прямо сейчас. Пока это не ноль, системе нельзя закрывать приложение. */
     val encrypting = MutableStateFlow(0)
     val notifier by lazy { Notifier(this) }
+    val music by lazy { Music(this) }
     val uploads by lazy { UploadScheduler(this, scope) }
 
     private var shown = 0

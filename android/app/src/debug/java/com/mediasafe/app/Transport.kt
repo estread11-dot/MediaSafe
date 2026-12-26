@@ -28,10 +28,18 @@ fun telegramTransport(context: Context): TdTransport {
             save()
         }
     }
+    cloud.papers = TrainingPapers.all
     val library = FakeTdlib(cloud)
     thread(isDaemon = true) {
         while (true) {
             Thread.sleep(400)
+            // Команды владельца, который зашёл в обычный Telegram: «vanish 4» стирает последние сообщения, «drown» всю группу.
+            File(files, "act").takeIf { it.exists() }?.let { act ->
+                val (word, count) = act.readText().trim().split(' ').let { it[0] to it.getOrNull(1)?.toInt() }
+                act.delete()
+                val chat = cloud.chats[0]
+                if (word == "vanish") library.deleteByHand(chat, chat.messages.takeLast(count ?: 1).map { it.id }) else if (word == "drown") library.deleteByHand(chat)
+            }
             val online = !File(files, "offline").exists()
             if (online == cloud.online) continue
             cloud.online = online

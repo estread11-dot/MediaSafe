@@ -7,7 +7,10 @@ import com.mediasafe.app.storage.ErrorLog
 import com.mediasafe.app.storage.LockState
 import com.mediasafe.app.storage.OptionsStore
 import com.mediasafe.app.storage.SecretStore
+import com.mediasafe.app.papers.PaperStore
+import com.mediasafe.app.papers.Wallpapers
 import com.mediasafe.app.telegram.Account
+import com.mediasafe.app.telegram.Backgrounds
 import com.mediasafe.app.telegram.ChatInfo
 import com.mediasafe.app.telegram.Chats
 import com.mediasafe.app.telegram.Depot
@@ -108,6 +111,9 @@ class Engine(
     val originals = Originals(lock, catalog, outbox, cache, depot, scope)
     val importer = Importer(lock, packer, twins, outbox, Ledger(File(home, "import.bin")), probe, scope)
     val drafts = Drafts(File(home, "drafts"), lock, packer)
+
+    /** Фон ленты. Свои картинки шифруются тем же ключом телефона, что и очередь. */
+    val papers = Wallpapers(options, PaperStore(File(home, "papers"), cipher), Backgrounds(td, depot, account, scope))
 
     /** Что известно о группах по последней сверке. Null вместо сведений — пользователя в группе больше нет. */
     val places: StateFlow<Map<Long, ChatInfo?>> = _places.asStateFlow()
@@ -243,7 +249,7 @@ class Engine(
     suspend fun insure(chatId: Long) {
         val archive = catalog.find(chatId) ?: return
         if (archive.reserveId != 0L && !reserve.viewOf(chatId).isLost) return
-        val spare = chats.createReserve(archive.title.take(LONGEST_TITLE - SPARE_MARK.length) + SPARE_MARK)
+        val spare = chats.createReserve(archive.title)
         catalog.change(chatId) { it.copy(copies = emptyMap()) }
         packer.send(chatId, ReserveCard(at = account.serverNow().here(), chat = spare.id))
         reserve.begin(chatId)
@@ -333,6 +339,7 @@ class Engine(
         val met = HashSet<Long>()
         var last = Instant.EPOCH
         var rung = true
+        var papered = false
         while (true) {
             if (catalog.state.value == null) {
                 met.clear()
@@ -349,6 +356,11 @@ class Engine(
                     true
                 }
                 attempt { resume(met.isNotEmpty()) }
+                // Обои важны меньше всего, поэтому они последние.
+                if (!papered) papered = attempt {
+                    if (papers.isEmpty) papers.refresh()
+                    true
+                }
             } else {
                 // Связи давно нет, и ждать её с шифрованием незачем.
                 attempt { resume(!rung) }
@@ -426,9 +438,5 @@ class Engine(
 
         /** В группе с таким числом файлов это несколько секунд. */
         const val SMALL_ARCHIVE = 3000
-
-        /** Длиннее названий групп Telegram не принимает. */
-        const val LONGEST_TITLE = 128
-        const val SPARE_MARK = ", запасная"
     }
 }

@@ -1,5 +1,6 @@
 package com.mediasafe.app.storage
 
+import com.mediasafe.app.papers.Paper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,6 +13,32 @@ enum class Theme { LIGHT, DARK, SYSTEM }
 
 enum class SortBy { DATE, NAME, TYPE, SIZE }
 
+/** Как показывать материалы: лентой, как в чате Telegram, плитками или строками. */
+enum class ShelfView { FEED, TILES, LIST }
+
+/** Видео в ленте. */
+enum class FeedVideo {
+    /** Играют сами, но по мобильной сети ничего не скачивают. */
+    WIFI,
+
+    /** Играют сами через любую сеть. */
+    ALWAYS,
+
+    /** Видна только картинка. Само видео скачивается, когда по нему нажмут. */
+    PICTURE,
+}
+
+/** Что делать, когда запись доиграла. */
+enum class Repeat {
+    OFF,
+
+    /** Играть эту же запись по кругу. */
+    ONE,
+
+    /** Включать следующую, а после последней первую. */
+    ALL,
+}
+
 /** Настройки, в которых нет ничего секретного. Группы, названия и ключи сюда не попадают. */
 @Serializable
 data class Options(
@@ -23,15 +50,26 @@ data class Options(
     /** Через сколько минут после ухода из приложения запирать архив. Ноль — сразу. */
     val lockAfterMinutes: Int = 1,
 
-    val showAsList: Boolean = false,
+    val view: ShelfView = ShelfView.FEED,
     val sort: SortBy = SortBy.DATE,
     val sortBackwards: Boolean = false,
+
+    val feedVideo: FeedVideo = FeedVideo.WIFI,
+    val videoRepeat: Repeat = Repeat.OFF,
+    val musicRepeat: Repeat = Repeat.OFF,
+
+    /** Фон ленты в светлой и тёмной теме. Null — обычный. */
+    val lightPaper: Paper? = null,
+    val darkPaper: Paper? = null,
 
     /** Запрещать снимки экрана. */
     val hideOnShots: Boolean = true,
 
     /** Пользователь подтвердил, что сохранил ключ восстановления в надёжном месте. */
     val keySaved: Boolean = false,
+
+    /** Пользователь отказался от страховки, и предлагать её больше не надо. */
+    val noInsurance: Boolean = false,
 
     /** Случайный номер категории, в которую снимали в прошлый раз. Её название есть только в зашифрованном каталоге. */
     val lastCategory: String = "",

@@ -266,7 +266,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
                 var category = archive.CategoryOf(held.Card);
                 if (words.Length == 0 && Place is CategoryRow row && row.Id != category) continue;
                 var item = ModelOf(archive, held);
-                if (words.Length == 0 || (day is { } wanted ? item.IsFrom(wanted, anyYear) || item.Has([string.Join(' ', words)], today) : item.Has(words, today))) found.Add(item);
+                if (words.Length == 0 || (day is { } wanted ? item.IsFrom(wanted, anyYear) || item.Says(string.Join(' ', words)) : item.Has(words, today))) found.Add(item);
             }
         }
         foreach (var gone in items.Keys.Where(key => !alive.Contains(key)).ToList()) items.Remove(gone);

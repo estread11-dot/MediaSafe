@@ -38,6 +38,7 @@ import com.mediasafe.app.ui.Dialogs
 import com.mediasafe.app.ui.HideFromScreenshots
 import com.mediasafe.app.ui.HomeScreen
 import com.mediasafe.app.ui.LockScreen
+import com.mediasafe.app.ui.PapersScreen
 import com.mediasafe.app.ui.Screen
 import com.mediasafe.app.ui.SettingsScreen
 import com.mediasafe.app.ui.SetupModel
@@ -86,6 +87,7 @@ class MainActivity : FragmentActivity() {
                             is Screen.Shelf -> ShelfScreen(model, known, screen)
                             Screen.Camera -> CameraScreen(model, known)
                             Screen.Settings -> SettingsScreen(model)
+                            Screen.Papers -> PapersScreen(model)
                         }
                         model.viewing?.let { ViewerScreen(model, it) }
                     }

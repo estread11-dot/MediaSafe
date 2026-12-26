@@ -61,6 +61,12 @@ class FakeChat(
     val chatId: Long = -1_000_000_000_000 - number
 }
 
+/** Обои на поддельном сервере. [listed] ложь, если в общем списке их нет, а найти можно только по имени. */
+class FakePaper(
+    val name: String, val content: ByteArray = ByteArray(0), val small: ByteArray = ByteArray(0), val isPattern: Boolean = false, val listed: Boolean = true, val dark: Boolean = false,
+    val inverted: Boolean = false, val blurred: Boolean = false, val colors: List<Int> = emptyList(), val angle: Int = 0, val intensity: Int = 50,
+)
+
 /** Что случится с очередной отправкой. */
 sealed interface Fate {
     data object Arrive : Fate
@@ -102,6 +108,9 @@ class FakeCloud(private val folder: File, val now: () -> Instant = Instant::now)
 
     /** Автоудаление, которое пользователь включил сразу для всех новых групп. */
     var autoDeleteForNew = 0
+
+    @Volatile
+    var papers: List<FakePaper> = emptyList()
 
     /** Чем Telegram отвечает на просьбу скопировать сообщения. Null — копирует. */
     @Volatile
@@ -372,7 +381,9 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
                 val ids = synchronized(arrived) { asked + asked.filter { it <= lastTemporary.get() }.mapNotNull { id -> arrived.putIfAbsent(id, 0) } }
                 deleteByHand(chat, ids)
             }
-            "downloadFile" -> return if (message.long("file_id") >= FACES) downloadFace(message.long("file_id")) else download(message)
+            "getInstalledBackgrounds" -> return typed("backgrounds") { putJsonArray("backgrounds") { cloud.papers.filter { it.listed }.forEach { add(background(it)) } } }
+            "searchBackground" -> return cloud.papers.firstOrNull { it.name == message.string("name") }?.let(::background) ?: error(400, "WALLPAPER_INVALID")
+            "downloadFile" -> return message.long("file_id").let { id -> if (id >= PAPERS) paperFile(id - PAPERS, ready = true) else if (id >= FACES) downloadFace(id) else download(message) }
             "readFilePart" -> return readPart(message)
             "deleteFile" -> downloaded -= message.long("file_id")
         }
@@ -586,6 +597,7 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
 
     private fun readPart(message: JsonObject): JsonObject {
         val id = message.long("file_id")
+        if (id >= PAPERS) return typed("data") { put("data", Base64.getEncoder().encodeToString(contentOf(id - PAPERS))) }
         if (id >= FACES) return typed("data") { put("data", cloud.chats.first { FACES + it.number % 1_000_000 == id }.photo!!) }
         val (chat, stored) = files[id]?.takeIf { id in downloaded } ?: return error(400, "File is not downloaded")
         val data = RandomAccessFile(cloud.fileOf(chat, stored.id), "r").use { file ->
@@ -614,6 +626,51 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
             put("is_channel", chat.channel)
         }
         face(chat)?.let { put("photo", it) }
+    }
+
+    /** Обои, какими их описывает TDLib. */
+    private fun background(paper: FakePaper) = typed("background") {
+        val number = cloud.papers.indexOf(paper)
+        put("id", (5_000_000_000_000 + number).toString())
+        put("is_default", true)
+        put("is_dark", paper.dark)
+        put("name", paper.name)
+        if (paper.content.isNotEmpty()) typed("document", "document") {
+            put("file_name", "pattern.tgv")
+            put("mime_type", if (paper.isPattern) "application/x-tgwallpattern" else "image/jpeg")
+            if (paper.small.isNotEmpty()) typed("thumbnail", "thumbnail") {
+                typed("format", "thumbnailFormatPng")
+                put("width", 155)
+                put("height", 320)
+                put("file", paperFile(number * 2L + 1))
+            }
+            put("document", paperFile(number * 2L))
+        }
+        typed("type", if (paper.content.isEmpty()) "backgroundTypeFill" else if (paper.isPattern) "backgroundTypePattern" else "backgroundTypeWallpaper") {
+            if (paper.content.isNotEmpty() && !paper.isPattern) put("is_blurred", paper.blurred)
+            if (paper.content.isNotEmpty()) put("is_moving", false)
+            if (paper.isPattern) {
+                put("intensity", paper.intensity)
+                put("is_inverted", paper.inverted)
+            }
+            if (paper.isPattern || paper.content.isEmpty()) when (paper.colors.size) {
+                1 -> typed("fill", "backgroundFillSolid") { put("color", paper.colors[0]) }
+                2 -> typed("fill", "backgroundFillGradient") {
+                    put("top_color", paper.colors[0])
+                    put("bottom_color", paper.colors[1])
+                    put("rotation_angle", paper.angle)
+                }
+                else -> typed("fill", "backgroundFillFreeformGradient") { putJsonArray("colors") { paper.colors.forEach { add(it) } } }
+            }
+        }
+    }
+
+    private fun contentOf(file: Long) = cloud.papers[(file / 2).toInt()].let { if (file % 2 == 1L) it.small else it.content }
+
+    private fun paperFile(file: Long, ready: Boolean = false) = typed("file") {
+        put("id", PAPERS + file)
+        put("size", contentOf(file).size)
+        typed("local", "localFile") { put("is_downloading_completed", ready) }
     }
 
     /** Логотип группы, каким его описывает TDLib. */
@@ -691,9 +748,12 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
     }
 
     private companion object {
-        val NEEDS_NETWORK = setOf("searchChatMessages", "downloadFile", "deleteMessages", "getMessages", "createNewSupergroupChat", "forwardMessages")
+        val NEEDS_NETWORK = setOf("searchChatMessages", "downloadFile", "deleteMessages", "getMessages", "createNewSupergroupChat", "forwardMessages", "getInstalledBackgrounds", "searchBackground")
 
         /** С этого номера начинаются файлы с логотипами групп. */
         const val FACES = 1_000_000_000L
+
+        /** А с этого — рисунки обоев. */
+        const val PAPERS = 1_500_000_000L
     }
 }

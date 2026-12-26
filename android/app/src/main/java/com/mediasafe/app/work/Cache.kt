@@ -40,6 +40,10 @@ class Cache(private val folder: File, private val limit: () -> Long) {
         }
     }
 
+    /** Лежит ли здесь весь файл. [length] — размер шифротекста. */
+    @Synchronized
+    fun has(name: DocName, length: Long): Boolean = wholeOf(name).length() == length || (0..(length - 1) / Sealed.SEGMENT).all { partOf(name, it.toInt()).exists() }
+
     /** Небольшой файл целиком: так хранятся карточки. */
     fun read(name: DocName): ByteArray? = read(name, 0)
 

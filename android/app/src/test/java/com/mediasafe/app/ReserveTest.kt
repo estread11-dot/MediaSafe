@@ -54,6 +54,9 @@ class ReserveTest : Lab() {
         val (device, chat) = insured("Лиса.jpg", "Прыжок.mp4")
         val reserve = reserveOf(device, chat)
         assertEquals("Мой архив, запасная" to true, reserve.title to reserve.archived)
+        // В списке групп для выбора её нет, а чужая группа с похожим названием есть.
+        cloud.addChat("Канистра, запасная")
+        assertEquals(listOf("Канистра, запасная", "Мой архив"), device.engine.chats.list().map { it.title })
         // Три отправки: два материала по два файла и карточка о запасной группе.
         assertEquals(5, device.td.requestsOf("sendMessage").size)
         packed(device, chat, "Ещё одна.jpg")

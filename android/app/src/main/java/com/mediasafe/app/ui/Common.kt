@@ -33,8 +33,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -193,25 +195,31 @@ fun SecretField(value: String, label: String, modifier: Modifier = Modifier, ena
     )
 }
 
-/** Небо с рисунками: фон экранов входа и замка. */
+/** Небо с рисунками: собственный фон приложения. */
 @Composable
-fun Backdrop(content: @Composable ColumnScope.() -> Unit) {
+fun Sky() {
     val doodles = painterResource(R.drawable.doodles)
     val ink = skin.skyInk
-    StatusIcons(!skin.dark, !skin.dark)
-    Box(Modifier.fillMaxSize().background(skin.sky)) {
-        Canvas(Modifier.fillMaxSize()) {
-            val side = 300.dp.toPx()
-            var y = 0f
-            while (y < size.height) {
-                var x = 0f
-                while (x < size.width) {
-                    translate(x, y) { with(doodles) { draw(androidx.compose.ui.geometry.Size(side, side), alpha = ink.alpha, colorFilter = ColorFilter.tint(ink.copy(alpha = 1f))) } }
-                    x += side
-                }
-                y += side
+    Canvas(Modifier.fillMaxSize().background(skin.sky)) {
+        val side = 300.dp.toPx()
+        var y = 0f
+        while (y < size.height) {
+            var x = 0f
+            while (x < size.width) {
+                translate(x, y) { with(doodles) { draw(androidx.compose.ui.geometry.Size(side, side), alpha = ink.alpha, colorFilter = ColorFilter.tint(ink.copy(alpha = 1f))) } }
+                x += side
             }
+            y += side
         }
+    }
+}
+
+/** Экраны входа и замка: небо и карточка посередине. */
+@Composable
+fun Backdrop(content: @Composable ColumnScope.() -> Unit) {
+    StatusIcons(!skin.dark, !skin.dark)
+    Box(Modifier.fillMaxSize()) {
+        Sky()
         Column(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.Center,
@@ -226,6 +234,15 @@ fun Backdrop(content: @Composable ColumnScope.() -> Unit) {
         }
     }
 }
+
+/** Ползунок тонкой линией, как в Telegram. Значение от нуля до единицы. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ThinSlider(value: Float, label: String, modifier: Modifier = Modifier, ink: Color = skin.sub, onChange: (Float) -> Unit, onDone: () -> Unit) = Slider(
+    value, onChange, modifier.semantics { contentDescription = label }, onValueChangeFinished = onDone,
+    thumb = { Box(Modifier.size(16.dp).background(skin.accent, CircleShape)) },
+    track = { state -> Box(Modifier.fillMaxWidth().height(3.dp).background(ink.copy(alpha = 0.3f), CircleShape)) { Box(Modifier.fillMaxWidth(state.value).height(3.dp).background(skin.accent, CircleShape)) } },
+)
 
 @Composable
 fun Logo(side: Dp) = Image(painterResource(R.drawable.logo), null, Modifier.size(side))

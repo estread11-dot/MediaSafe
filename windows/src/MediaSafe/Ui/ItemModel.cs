@@ -127,6 +127,9 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
     /// <summary>Добавлен или снят в этот день.</summary>
     public bool IsFrom(DateTime day, bool anyYear) => new[] { Added, Card.Created.ToLocalTime().DateTime }.Any(moment => anyYear ? (moment.Day, moment.Month) == (day.Day, day.Month) : moment.Date == day);
 
+    /// <summary>Есть ли эти слова в названии, комментарии или категории. Даты не в счёт: «12 января» заканчивается так же, как «2 января».</summary>
+    public bool Says(string text) => Words.Plain($"{Card.Name}\n{Card.Comment}\n{Category}").Contains(text);
+
     /// <summary>Есть ли все эти слова в названии, комментарии, категории или дате.</summary>
     public bool Has(IReadOnlyList<string> words, DateTime today)
     {

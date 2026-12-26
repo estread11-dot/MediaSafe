@@ -40,6 +40,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mediasafe.app.BuildConfig
 import com.mediasafe.app.R
+import com.mediasafe.app.storage.FeedVideo
 import com.mediasafe.app.storage.Theme
 import com.mediasafe.app.telegram.SignIn
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +87,7 @@ fun SettingsScreen(model: AppModel) {
             Toggle(R.drawable.ic_eye, "Прятать на снимках экрана", "И в списке недавних приложений.", options.hideOnShots) { on -> engine.options.update { it.copy(hideOnShots = on) } }
             RowAction(R.drawable.ic_lock, "Сменить пароль архива") { model.ask(Dialog.Password) }
             RowAction(R.drawable.ic_key, "Ключ восстановления") { model.ask(Dialog.Recovery) }
+            RowAction(R.drawable.ic_shield, "Страховка от удаления") { model.ask(Dialog.Insurance) }
             RowAction(R.drawable.ic_eye, "Что видит Telegram") { model.ask(Dialog.Privacy) }
             Gap()
             SectionTitle("Копии на этом телефоне")
@@ -99,6 +101,9 @@ fun SettingsScreen(model: AppModel) {
             }
             Gap()
             SectionTitle("Оформление")
+            Choices(R.drawable.ic_video, "Видео в ленте", FeedVideo.entries, options.feedVideo, { listOf("Играют по Wi-Fi", "Играют всегда", "Только картинка")[it.ordinal] }) { video -> engine.options.update { it.copy(feedVideo = video) } }
+            Note("Сами играют видео не больше 50 МБ, без звука. Те, что уже есть на телефоне, играют и без интернета.", Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+            RowAction(R.drawable.ic_palette, "Фон ленты", "Обои Telegram или своя картинка") { model.open(Screen.Papers) }
             Choices(R.drawable.ic_moon, "Тема", Theme.entries, options.theme, { listOf("Светлая", "Тёмная", "Как в телефоне")[it.ordinal] }) { theme -> engine.options.update { it.copy(theme = theme) } }
             Gap()
             RowAction(R.drawable.ic_exit, "Выйти из Telegram", color = skin.red, tint = skin.red) {

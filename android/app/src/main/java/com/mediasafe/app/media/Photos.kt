@@ -79,6 +79,13 @@ object Photos {
         return ByteArrayOutputStream().also { solid.compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
     }
 
+    /** Середина картинки для кружка: JPEG не больше этой стороны. */
+    fun square(data: ByteArray, side: Int): ByteArray {
+        val whole = open(data, side * 3)
+        val short = min(whole.width, whole.height)
+        return toJpeg(shrink(Bitmap.createBitmap(whole, (whole.width - short) / 2, (whole.height - short) / 2, short, short), side), 86)
+    }
+
     fun shrink(picture: Bitmap, side: Int): Bitmap {
         val scale = side.toFloat() / max(picture.width, picture.height)
         if (scale >= 1) return picture

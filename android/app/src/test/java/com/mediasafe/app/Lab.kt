@@ -65,13 +65,14 @@ class Device(private val cloud: FakeCloud, val folder: File, private val clock: 
     private lateinit var scope: CoroutineScope
     private val started = mutableListOf<FakeTdlib>()
 
-    suspend fun start() {
+    /** @param ready дождаться входа. Без связи его не будет. */
+    suspend fun start(ready: Boolean = true) {
         td = FakeTdlib(cloud, OfficialScheme).also { started += it }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         engine = Engine(folder, td, ReversingCipher, ReversingCipher, DeviceInfo("Телефон", "Android", "1.0"), { facts(it.name) }, scope, clock, partSize = 3_000_000, cost = PasswordCost(8 * 1024, 1, 1), haste = 30)
         engine.secrets.update { it.copy(apiId = 1, apiHash = "a") }
         engine.start()
-        withTimeout(10_000) { engine.account.state.first { it is SignIn.Ready } }
+        if (ready) withTimeout(10_000) { engine.account.state.first { it is SignIn.Ready } }
     }
 
     /** Внезапная смерть приложения: в памяти телефона остаётся ровно то, что было записано к этому мигу. */
