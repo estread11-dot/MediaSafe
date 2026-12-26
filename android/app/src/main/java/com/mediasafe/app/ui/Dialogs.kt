@@ -199,14 +199,14 @@ private fun CategoryBox(model: AppModel, dialog: Dialog.Category, close: () -> U
         TextAction(if (before == null) "Создать" else "Сохранить", enabled = !doing.busy, onClick = save)
     }) {
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Face(icon.ifEmpty { initialOf(name.ifBlank { "?" }) }, circleOf(before?.id ?: "новая"), 60.dp, shown)
+            Face(colorful(icon).ifEmpty { initialOf(name.ifBlank { "?" }) }, circleOf(before?.id ?: "новая"), 60.dp, shown)
             Field(name, "Название", Modifier.weight(1f), hint = "Например, Лисы", onDone = save) { name = it.take(100) }
         }
         FlowRow(maxItemsInEachRow = 8) {
             for (sign in icons) Box(Modifier.weight(1f).aspectRatio(1f).clip(CircleShape).background(if (icon == sign) skin.accent.copy(alpha = 0.3f) else Color.Transparent).clickable(role = Role.Button) {
                 icon = sign
                 picture = ByteArray(0)
-            }, Alignment.Center) { Text(sign, fontSize = 23.sp) }
+            }, Alignment.Center) { Text(colorful(sign), fontSize = 23.sp) }
         }
         Row {
             TextAction("Своя картинка") {

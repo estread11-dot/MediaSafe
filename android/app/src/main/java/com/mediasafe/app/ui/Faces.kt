@@ -30,6 +30,9 @@ private val plainCircle = Brush.verticalGradient(listOf(Color(0xFFB6C0C8), Color
 /** Первая буква названия: её видно, пока нет картинки. */
 fun initialOf(title: String) = title.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "#"
 
+/** Некоторые знаки, например «✏», без этой пометки рисуются не цветной картинкой, а простой чёрной буквой. */
+fun colorful(emoji: String) = if (emoji.isEmpty() || emoji.endsWith('\uFE0F')) emoji else emoji + '\uFE0F'
+
 /** Кружок с картинкой, эмодзи или буквой. */
 @Composable
 fun Face(sign: String, fill: Brush, side: Dp, picture: ImageBitmap? = null) = Box(Modifier.size(side).clip(CircleShape).background(fill), Alignment.Center) {
@@ -49,5 +52,5 @@ fun GroupFace(model: AppModel, archive: Archive, side: Dp) {
 fun CategoryFace(model: AppModel, chatId: Long, held: Held<CategoryCard>?, side: Dp) {
     if (held == null) return Face("", plainCircle, side)
     val picture by produceState(if (held.card.thumb > 0) model.thumbNow(held.file) else null, held.file) { value = if (held.card.thumb > 0) model.thumb(chatId, held.file) else null }
-    Face(held.card.icon.ifEmpty { initialOf(held.card.name) }, circleOf(held.card.id), side, picture)
+    Face(colorful(held.card.icon).ifEmpty { initialOf(held.card.name) }, circleOf(held.card.id), side, picture)
 }

@@ -144,6 +144,8 @@ class ReserveTest : Lab() {
         val foxes = device.engine.addCategory(chat.chatId, "Лисы")
         same(device, chat)
         val reserve = reserveOf(device, chat)
+        device.td.setPhoto(chat, ByteArray(2000) { 7 })
+        until("логотип узнан") { device.archive(chat).face.isNotEmpty() }
         // Пока связи нет, в очередь встаёт ещё один снимок, и тут группу удаляют.
         cloud.online = false
         device.td.setOnline(false)
@@ -159,6 +161,7 @@ class ReserveTest : Lab() {
         assertEquals(listOf("Лиса.jpg", "Опоздавший.jpg", "Прыжок.mp4"), device.archive(reserve).items.values.map { it.card.name }.sorted())
         assertEquals("Мой архив" to false, reserve.title to reserve.archived)
         same(device, reserve)
+        assertTrue(device.archive(reserve).face.isNotEmpty())
         // У новой основной группы своя новая запасная.
         assertNotEquals(reserve.chatId, device.archive(reserve).reserveId)
         assertArrayEquals(content("Опоздавший.jpg", 200_000), device.read(reserve, device.item(reserve, "Опоздавший.jpg")!!))

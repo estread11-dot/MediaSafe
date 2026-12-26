@@ -264,11 +264,12 @@ class Engine(
     /**
      * Группу удалили целиком. Архив переезжает в запасную: она становится основной, а для неё заводится новая
      * запасная. Ничего не скачивается и не загружается.
+     * @return номер новой основной группы.
      * @throws TdError запасной группы тоже нет, или нет связи.
      */
-    suspend fun rescue(chatId: Long) {
+    suspend fun rescue(chatId: Long): Long {
         val spare = catalog.find(chatId)?.reserveId ?: 0
-        if (spare == 0L) return
+        if (spare == 0L) return chatId
         val isThere = reserve.look(chatId)
         val archive = catalog.find(chatId)
         if (!isThere || archive == null) throw TdError(400, "Chat not found")
@@ -281,7 +282,8 @@ class Engine(
         catalog.move(
             chatId,
             archive.copy(
-                chatId = spare, files = archive.copies, copies = emptyMap(), reserve = null, newest = 0, isComplete = false,
+                // У запасной группы логотипа нет, поэтому остаётся прежний, пока ей не поставят свой.
+                chatId = spare, faceKey = "", files = archive.copies, copies = emptyMap(), reserve = null, newest = 0, isComplete = false,
                 items = archive.items.filterValues { isKept(it.file) }, categories = archive.categories.filterValues { isKept(it.file) },
             ),
         )
@@ -290,6 +292,7 @@ class Engine(
         meet(spare)
         look()
         insure(spare)
+        return spare
     }
 
     /**

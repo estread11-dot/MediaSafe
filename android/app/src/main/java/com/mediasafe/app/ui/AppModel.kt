@@ -144,7 +144,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             engine.lock.state.collect { if (it != LockState.OPEN) forget() }
         }
         engine.reserve.restored = { chatId, count ->
-            viewModelScope.launch { engine.catalog.find(chatId)?.let { notice = "Возвращаю удалённое в Telegram: ${Words.items(count)}. Группа «${it.title}»." } }
+            viewModelScope.launch { engine.catalog.find(chatId)?.let { notice = "Из группы «${it.title}» в самом Telegram удалили ${Words.items(count)}. Всё вернулось из запасной группы." } }
         }
         app.music.trouble = { song, reason -> if (engine.catalog.state.value != null) notice = "«${song.item.name}»: ${Messages.of(reason)}" }
         viewModelScope.launch {
@@ -463,7 +463,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Группу удалили в самом Telegram. Архив переезжает в запасную. */
     fun askToRescue(chatId: Long, title: String) = ask(
         Dialog.Question("Восстановить «$title»?", "Группы больше нет, но в запасной лежит копия каждого файла. Она станет основной, а для неё заведётся новая запасная. Ничего скачивать не придётся.", "Восстановить") {
-            withContext(Dispatchers.IO) { engine.rescue(chatId) }
+            val home = withContext(Dispatchers.IO) { engine.rescue(chatId) }
+            screens.replaceAll { if (it is Screen.Shelf && it.chatId == chatId) it.copy(chatId = home) else it }
         },
     )
 

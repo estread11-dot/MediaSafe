@@ -145,6 +145,8 @@ public sealed class ReserveTests : LabTests
         var foxes = device.Engine.AddCategory(chat.ChatId, "Лисы");
         await Same(device, chat);
         var reserve = ReserveOf(device, chat);
+        device.Td.SetPhoto(chat, [.. Enumerable.Repeat((byte)7, 2000)]);
+        await Until(() => device.Archive(chat).Face.Length > 0, "логотип узнан");
         // Пока связи нет, в очередь встаёт ещё один снимок, и тут группу удаляют.
         Cloud.Online = false;
         device.Td.SetOnline(false);
@@ -161,6 +163,7 @@ public sealed class ReserveTests : LabTests
         Assert.Equal(["Лиса.jpg", "Опоздавший.jpg", "Прыжок.mp4"], moved.Items.Values.Select(held => held.Card.Name).Order());
         Assert.Equal(("Мой архив", false), (reserve.Title, reserve.Archived));
         await Same(device, reserve);
+        Assert.NotEmpty(device.Archive(reserve).Face);
         // У новой основной группы своя новая запасная.
         Assert.NotEqual(reserve.ChatId, device.Archive(reserve).ReserveId);
         Assert.Equal(Content("Опоздавший.jpg", 200_000), device.Read(reserve, device.Item(reserve, "Опоздавший.jpg")!));

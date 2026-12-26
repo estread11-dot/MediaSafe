@@ -267,7 +267,8 @@ public sealed class Engine
         bool IsKept(string file) => archive.Copies.ContainsKey(file) || queued.Contains(file);
         Catalog.Move(chatId, archive with
         {
-            ChatId = reserve, Files = archive.Copies, Copies = archive.Copies.Clear(), Reserve = null, Newest = 0, IsComplete = false,
+            // У запасной группы логотипа нет, поэтому остаётся прежний, пока ей не поставят свой.
+            ChatId = reserve, FaceKey = "", Files = archive.Copies, Copies = archive.Copies.Clear(), Reserve = null, Newest = 0, IsComplete = false,
             Items = archive.Items.RemoveRange(archive.Items.Where(item => !IsKept(item.Value.File)).Select(item => item.Key)),
             Categories = archive.Categories.RemoveRange(archive.Categories.Where(item => !IsKept(item.Value.File)).Select(item => item.Key)),
         });
