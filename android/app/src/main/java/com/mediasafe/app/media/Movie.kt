@@ -15,10 +15,19 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.mediasafe.app.crypto.SealedReader
 import java.io.IOException
+
+/**
+ * Сколько расшифрованного плеер держит в памяти. Без этого предела он занимал бы под каждое видео больше ста
+ * мегабайт.
+ */
+@OptIn(UnstableApi::class)
+fun roomFor(megabytes: Int): LoadControl = DefaultLoadControl.Builder().setTargetBufferBytes(megabytes shl 20).setPrioritizeTimeOverSizeThresholds(false).build()
 
 /** Телефон не умеет проигрывать такую запись. */
 class MovieUnreadableException : IOException("Запись не проигрывается")
@@ -28,9 +37,10 @@ class MovieUnreadableException : IOException("Запись не проигрыв
  *
  * @param from с какого места начать, миллисекунды.
  * @param muted без звука. Такое видео не мешает музыке, которая играет рядом.
+ * @param room сколько мегабайт готовить заранее.
  */
 @OptIn(UnstableApi::class)
-class Movie(context: Context, private val reader: SealedReader, from: Long, muted: Boolean, play: Boolean = true) {
+class Movie(context: Context, private val reader: SealedReader, from: Long, muted: Boolean, play: Boolean = true, room: Int = 32) {
     /** Почему не вышло. */
     var trouble by mutableStateOf<IOException?>(null)
         private set
@@ -56,7 +66,7 @@ class Movie(context: Context, private val reader: SealedReader, from: Long, mute
     /** Запись доиграла до конца. Когда она идёт по кругу, этого не бывает. */
     var finished: () -> Unit = {}
 
-    private val player: ExoPlayer = ExoPlayer.Builder(context).build().apply {
+    private val player: ExoPlayer = ExoPlayer.Builder(context).setLoadControl(roomFor(room)).build().apply {
         setHandleAudioBecomingNoisy(true)
         addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {

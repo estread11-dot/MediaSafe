@@ -87,7 +87,7 @@ class Music(private val app: App) {
         val pass = app.engine.originals.pass(songs.map { it.chatId to it.item })
         stop()
         failures = 0
-        val player = ExoPlayer.Builder(app).build().apply {
+        val player = ExoPlayer.Builder(app).setLoadControl(roomFor(4)).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             // Вынули наушники — музыка замолкает.
             setHandleAudioBecomingNoisy(true)

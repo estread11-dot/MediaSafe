@@ -59,7 +59,7 @@ class FeedVideos(private val model: AppModel) {
         val keys = wanted.map { it.key }.toSet()
         playing.keys.filter { it !in keys }.forEach(::close)
         for (tile in wanted) if (tile.key !in playing) try {
-            playing[tile.key] = Movie(model.app, model.engine.originals.open(tile.chatId, tile.item), places[tile.key] ?: 0, muted = true).apply { isLooping = true }
+            playing[tile.key] = Movie(model.app, model.engine.originals.open(tile.chatId, tile.item), places[tile.key] ?: 0, muted = true, room = 6).apply { isLooping = true }
         } catch (_: IOException) {
             // Архив заперли в ту же секунду.
         }

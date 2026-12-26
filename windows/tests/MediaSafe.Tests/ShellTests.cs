@@ -1,6 +1,7 @@
 using System.Windows.Threading;
 using MediaSafe.Crypto;
 using MediaSafe.Fakes;
+using MediaSafe.Files;
 using MediaSafe.Storage;
 using MediaSafe.Ui;
 using MediaSafe.Vault;
@@ -274,8 +275,9 @@ public sealed class ShellTests : LabTests
         Assert.EndsWith(@"МедиаСейф\Мой архив\Лисы", folders.Example);
         folders.Take(@"C:\Windows");
         Assert.Contains("папка Windows", folders.Error);
-        // Временная папка Windows для архива не годится, поэтому здесь папка рядом с самими тестами.
-        var disk = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "диск-" + Guid.NewGuid().ToString("n")[..8])).FullName;
+        // Временная папка Windows для архива не годится, поэтому здесь папка рядом с самими тестами, а если и они лежат во временной, то общая.
+        var place = Places.Refusal(AppContext.BaseDirectory) is null ? AppContext.BaseDirectory : Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments);
+        var disk = Directory.CreateDirectory(Path.Combine(place, "диск-" + Guid.NewGuid().ToString("n")[..8])).FullName;
         folders.Take(disk);
         var root = Path.Combine(disk, "МедиаСейф");
         Assert.Equal(("", root), (folders.Error, folders.Root));
