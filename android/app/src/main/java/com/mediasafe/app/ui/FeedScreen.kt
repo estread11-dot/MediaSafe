@@ -55,6 +55,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -156,7 +157,9 @@ fun FeedList(model: AppModel, archives: List<Archive>, chatId: Long?, category: 
     Videos(model, state, shown, bounds)
     BoxWithConstraints(modifier.fillMaxSize()) {
         FeedBack(model)
-        val widest = (maxWidth - 64.dp).coerceIn(200.dp, 400.dp)
+        // На повёрнутом телефоне снимок не должен быть выше экрана.
+        val tall = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
+        val widest = minOf(maxWidth - 64.dp, tall / 2).coerceIn(200.dp, 400.dp)
         if (shown == null) return@BoxWithConstraints
         if (shown.rows.isEmpty()) return@BoxWithConstraints Empty(model, archives, chatId, search)
         val inOrder = remember(shown) { shown.rows.asReversed().filterIsInstance<FeedRow.Message>().flatMap { it.tiles } }
