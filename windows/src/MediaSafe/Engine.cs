@@ -65,7 +65,7 @@ public sealed class Engine
 
         Uploader.Posted += Synchronizer.Note;
         Uploader.Posted += Twins.Note;
-        Uploader.Posted += (_, file) => Reserve.Note(file);
+        Uploader.Posted += Reserve.Note;
         Outbox.Removed += Uploader.Drop;
         Synchronizer.Noted += looking.Ring;
         Synchronizer.Noted += Reserve.Wake;
@@ -273,6 +273,8 @@ public sealed class Engine
         {
             // У запасной группы логотипа нет, поэтому остаётся прежний, пока ей не поставят свой.
             ChatId = reserve, FaceKey = "", Files = archive.Copies, Copies = archive.Copies.Clear(), Reserve = null, Newest = 0, IsComplete = false,
+            // Прежние карточки прочитаются снова: среди них могут быть те, что теперь действуют.
+            Old = archive.Old.Clear(),
             Items = archive.Items.RemoveRange(archive.Items.Where(item => !IsKept(item.Value.File)).Select(item => item.Key)),
             Categories = archive.Categories.RemoveRange(archive.Categories.Where(item => !IsKept(item.Value.File)).Select(item => item.Key)),
         });
@@ -324,6 +326,13 @@ public sealed class Engine
             // С этой минуты всё, что ещё придёт в группу от этого материала, стирается само.
             Synchronizer.Bury(item.Id, names);
         }).ConfigureAwait(false);
+        // Пока удаляли, с другого устройства могла прийти правка. Её карточка тоже не нужна.
+        if (Catalog.Find(chatId) is { } fresh)
+        {
+            names.UnionWith(fresh.Old.Where(old => old.Value == item.Id).Select(old => old.Key));
+            if (fresh.Items.TryGetValue(item.Id, out var edited)) names.Add(edited.File);
+            Synchronizer.Bury(item.Id, names);
+        }
         // Пока удаляли, могло уйти что-то ещё. То, что уходит прямо сейчас, остановит сама отправка.
         // Исходный файл из папки помечаем раньше, чем он пропадёт из очереди: иначе папка приняла бы его за новый.
         foreach (var source in waiting.Select(shipment => shipment.Source).OfType<SourceFile>()) Folders.Discard(source);

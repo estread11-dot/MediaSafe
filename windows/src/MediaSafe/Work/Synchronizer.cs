@@ -300,7 +300,12 @@ public sealed class Synchronizer
             // материал могли удалить, и вернуть его она не должна.
             bool IsBuried() => buried.ContainsKey(file) || card is { } known && buried.ContainsKey(known.Card.Id);
             catalog.Change(chatId, archive => IsBuried() ? archive with { Files = archive.Files.Remove(file) } : card is { } known ? archive.With(known.Card, file) : archive with { Old = archive.Old.SetItem(file, "") });
-            if (IsBuried()) Returned?.Invoke(chatId, message);
+            if (IsBuried())
+            {
+                // По этому имени страховка узнает, что и её копия не нужна.
+                buried[file] = true;
+                Returned?.Invoke(chatId, message);
+            }
         }
         catch (SealBrokenException)
         {

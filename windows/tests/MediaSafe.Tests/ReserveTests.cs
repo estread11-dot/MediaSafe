@@ -249,6 +249,115 @@ public sealed class ReserveTests : LabTests
     }
 
     [Fact]
+    public async Task Several_insured_groups_do_not_hinder_each_other()
+    {
+        var (device, chat) = await Insured("Лиса.jpg");
+        var other = Cloud.AddChat("Второй архив");
+        await device.Connect(other);
+        await Pack(device, other, Source("Кот.jpg"));
+        await Sent(device);
+        await Until(() => device.Archive(other).IsComplete, "вторая группа просмотрена");
+        await device.Engine.Insure(other.ChatId);
+        foreach (var (group, name) in new[] { (chat, "Пёс.jpg"), (other, "Котёнок.jpg"), (chat, "Волк.jpg"), (other, "Рысь.jpg") }) await Pack(device, group, Source(name));
+        await Same(device, chat);
+        await Same(device, other);
+        // И удалённое возвращается в обе.
+        var before = (Names(chat).ToList(), Names(other).ToList());
+        foreach (var group in new[] { chat, other }) device.Td.DeleteByHand(group, [.. group.Messages.Select(message => message.Id)]);
+        await Until(() => Names(chat).SequenceEqual(before.Item1) && Names(other).SequenceEqual(before.Item2), "вернулось в обе группы");
+        await Same(device, chat);
+        await Same(device, other);
+    }
+
+    [Fact]
+    public async Task An_edit_made_elsewhere_does_not_fight_with_a_deletion()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4");
+        var second = await Second(device, chat, 2);
+        var reserve = ReserveOf(device, chat);
+        var fox = device.Item(chat, "Лиса.jpg")!;
+        var edited = false;
+        device.Td.Override = request =>
+        {
+            if (request.Type() != "deleteMessages" || request.Long("chat_id") != chat.ChatId || edited) return null;
+            // Удаление уже началось, а второе устройство успело исправить тот же материал и скопировать карточку в запасную группу.
+            edited = true;
+            var count = reserve.Messages.Count;
+            second.Engine.Edit(chat.ChatId, fox.Id, card => card with { Comment = "у реки" }).Wait(TimeSpan.FromSeconds(10));
+            SpinWait.SpinUntil(() => reserve.Messages.Count > count, TimeSpan.FromSeconds(10));
+            return null;
+        };
+        await device.Engine.Erase(chat.ChatId, fox);
+        foreach (var known in new[] { device, second }) await Until(() => known.Archive(chat).Items.Count == 1, "удалено на обоих устройствах");
+        await Until(() => Names(chat).SequenceEqual(Names(reserve)), "и в обеих группах");
+        // Раньше карточка возвращалась и снова стиралась без конца.
+        var copied = device.Td.RequestsOf("forwardMessages").Count + second.Td.RequestsOf("forwardMessages").Count;
+        await Task.Delay(2500);
+        Assert.Equal(copied, device.Td.RequestsOf("forwardMessages").Count + second.Td.RequestsOf("forwardMessages").Count);
+        Assert.Equal(["Прыжок.mp4"], device.Archive(chat).Items.Values.Select(held => held.Card.Name));
+        Assert.Equal(3, chat.Messages.Count);
+        await Same(device, chat);
+    }
+
+    [Fact]
+    public async Task Second_copies_in_the_reserve_do_not_stay()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4");
+        var second = await Second(device, chat, 2);
+        var reserve = ReserveOf(device, chat);
+        // Второе устройство скопировало то же самое ещё раз, и в ту же минуту материал удаляют.
+        await second.Engine.Depot.Copy(chat.ChatId, [.. chat.Messages.Select(message => message.Id)], reserve.ChatId, CancellationToken.None);
+        Assert.Equal(2 * chat.Messages.Count, reserve.Messages.Count);
+        await device.Engine.Erase(chat.ChatId, device.Item(chat, "Лиса.jpg")!);
+        await Until(() => Names(chat).SequenceEqual(Names(reserve)), "вторых копий нет");
+        await Task.Delay(1500);
+        Assert.Equal(["Прыжок.mp4"], device.Archive(chat).Items.Values.Select(held => held.Card.Name));
+        await Same(device, chat);
+    }
+
+    [Fact]
+    public async Task Deletion_does_not_wait_until_the_whole_archive_is_copied()
+    {
+        var (device, chat) = await NewArchive();
+        for (var i = 0; i < 110; i++) await Pack(device, chat, Source($"Снимок {i}.jpg", 1000));
+        await Sent(device);
+        await Until(() => device.Archive(chat) is { IsComplete: true, Files.Count: 220 }, "группа просмотрена");
+        var portions = 0;
+        using var erased = new ManualResetEventSlim();
+        device.Td.Override = request =>
+        {
+            // Вторая порция уходит, только когда удаление закончилось. Если оно ждёт конца копирования, этого не случится.
+            if (request.Type() == "forwardMessages" && Interlocked.Increment(ref portions) == 2) erased.Wait(TimeSpan.FromSeconds(10));
+            return null;
+        };
+        await device.Engine.Insure(chat.ChatId);
+        await Until(() => portions > 0, "копирование началось");
+        await device.Engine.Erase(chat.ChatId, device.Item(chat, "Снимок 7.jpg")!).WaitAsync(TimeSpan.FromSeconds(8));
+        erased.Set();
+        await Same(device, chat);
+        Assert.Equal(109, device.Archive(chat).Items.Count);
+    }
+
+    [Fact]
+    public async Task If_the_archive_was_locked_meanwhile_nothing_is_deleted()
+    {
+        var (device, chat) = await Insured("Лиса.jpg");
+        var count = chat.Messages.Count;
+        device.Engine.Lock();
+        var isErased = false;
+        await Assert.ThrowsAsync<TdError>(() => device.Engine.Reserve.Forget(chat.ChatId, [.. chat.Messages.Select(message => message.Name)], () =>
+        {
+            isErased = true;
+            return Task.CompletedTask;
+        }));
+        Assert.False(isErased);
+        Assert.True(device.Engine.Keys.Unlock(Device.Password));
+        await Until(() => device.Engine.Catalog.Find(chat.ChatId) is { Items.Count: 1 }, "материал на месте");
+        Assert.Equal(count, chat.Messages.Count);
+        await Same(device, chat);
+    }
+
+    [Fact]
     public async Task When_telegram_asks_to_wait_copying_waits()
     {
         var (device, chat) = await Insured("Лиса.jpg");

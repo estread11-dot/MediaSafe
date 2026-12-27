@@ -162,7 +162,10 @@ public sealed class FakeCloud
 
     public string PathOf(FakeChat chat, long id) => Path.Combine(folder, "files", $"{chat.Number}-{id >> 20}");
 
-    public void Save() => File.WriteAllText(Path.Combine(folder, "server.json"), JsonSerializer.Serialize(new State(SignedIn, Chats), Plain));
+    public void Save()
+    {
+        lock (Gate) File.WriteAllText(Path.Combine(folder, "server.json"), JsonSerializer.Serialize(new State(SignedIn, Chats), Plain));
+    }
 }
 
 /// <summary>Сверка с официальным описанием TDLib. В учебном режиме программы не нужна.</summary>

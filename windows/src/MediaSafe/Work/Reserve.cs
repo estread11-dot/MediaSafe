@@ -53,12 +53,19 @@ public sealed class Reserve
     private readonly ConcurrentDictionary<long, DateTimeOffset> tidying = new();
 
     private readonly ConcurrentDictionary<long, ReserveView> views = new();
+
     /// <summary>
     /// С какого времени файла нет в запасной группе. Так начинается и удаление на другом устройстве: за запасной
     /// копией вот-вот исчезнет основная. Скопировать её в это мгновение снова значило бы потом вернуть удалённое,
-    /// поэтому сразу копируется только то, что отправила сама эта программа.
+    /// поэтому сразу копируется только то, что отправила сама эта программа. У каждой группы отсчёт свой.
     /// </summary>
-    private readonly ConcurrentDictionary<string, DateTimeOffset> absent = new();
+    private readonly ConcurrentDictionary<(long Chat, string File), DateTimeOffset> absent = new();
+
+    /// <summary>Вторые копии одного и того же: запасная группа и сообщение, а значение — имя файла.</summary>
+    private readonly ConcurrentDictionary<(long Reserve, long Message), string> doubles = new();
+
+    /// <summary>Когда в запасную группу в последний раз что-то копировало другое устройство.</summary>
+    private readonly ConcurrentDictionary<long, DateTimeOffset> heard = new();
 
     private int version;
 
@@ -72,7 +79,11 @@ public sealed class Reserve
         depot.Arrived += (chatId, file) =>
         {
             // Копию сделало другое устройство.
-            if (OwnerOf(chatId) is { } owner) Learn(owner.ChatId, [file]);
+            if (OwnerOf(chatId) is { } owner)
+            {
+                heard[chatId] = time.GetUtcNow();
+                Learn(owner.ChatId, chatId, [file]);
+            }
             Wake();
         };
         depot.Vanished += (chatId, messages) =>
@@ -81,6 +92,7 @@ public sealed class Reserve
             {
                 var gone = messages.ToHashSet();
                 catalog.Change(owner.ChatId, archive => archive with { Copies = archive.Copies.RemoveRange(archive.Copies.Where(copy => gone.Contains(copy.Value)).Select(copy => copy.Key)) });
+                foreach (var message in gone) doubles.TryRemove((chatId, message), out _);
             }
             Wake();
         };
@@ -90,6 +102,8 @@ public sealed class Reserve
             noticed.Clear();
             tidying.Clear();
             absent.Clear();
+            doubles.Clear();
+            heard.Clear();
             views.Clear();
         };
     }
@@ -105,9 +119,9 @@ public sealed class Reserve
     public void Wake() => bell.Ring();
 
     /// <summary>Файл отправила эта программа: он новый, и ждать с его копией нечего.</summary>
-    public void Note(StoredFile file)
+    public void Note(long chatId, StoredFile file)
     {
-        absent[file.Name.ToString()] = DateTimeOffset.MinValue;
+        absent[(chatId, file.Name.ToString())] = DateTimeOffset.MinValue;
         Wake();
     }
 
@@ -131,6 +145,7 @@ public sealed class Reserve
         {
             var session = catalog.Session;
             if (!await Scan(chatId, reserve, session, stop).ConfigureAwait(false)) return false;
+            await Clean(chatId, reserve).ConfigureAwait(false);
             var isSoon = await Return(chatId, reserve, session, stop).ConfigureAwait(false);
             return await Copy(chatId, reserve, session, stop).ConfigureAwait(false) || isSoon;
         }
@@ -186,10 +201,43 @@ public sealed class Reserve
         }
         if (!IsStill(chatId, reserve, session)) return false;
         if (extra.Count > 0) await depot.Delete(reserve, extra).ConfigureAwait(false);
-        catalog.Change(chatId, archive => archive.ReserveId != reserve ? archive : archive with { Copies = copies.ToImmutable().SetItems(archive.Copies.Where(copy => copy.Value > newest)) }, session);
+        catalog.Change(chatId, archive =>
+        {
+            if (archive.ReserveId != reserve) return archive;
+            // Пока группу просматривали, в неё могло прийти что-то ещё.
+            foreach (var (name, message) in archive.Copies.Where(copy => copy.Value > newest))
+                if (!copies.TryAdd(name, message)) doubles[(reserve, message)] = name;
+            return archive with { Copies = copies.ToImmutable() };
+        }, session);
         scanned[chatId] = (reserve, now);
         Show(chatId, new ReserveView(Missing(chatId).Count, false, null));
         return true;
+    }
+
+    /// <summary>Убирает из запасной группы лишнее: вторые копии и то, что пользователь удалил.</summary>
+    private async Task Clean(long chatId, long reserve)
+    {
+        if (catalog.Find(chatId) is not { } archive || archive.ReserveId != reserve) return;
+        var dead = archive.Copies.Where(copy => synchronizer.IsBuried(copy.Key)).ToList();
+        var extra = doubles.Keys.Where(copy => copy.Reserve == reserve).Select(copy => copy.Message).ToList();
+        if (dead.Count + extra.Count == 0) return;
+        await depot.Delete(reserve, [.. dead.Select(copy => copy.Value), .. extra]).ConfigureAwait(false);
+        catalog.Change(chatId, known => known.ReserveId != reserve ? known : known with { Copies = known.Copies.RemoveRange(dead.Select(copy => copy.Key)) });
+        foreach (var message in extra) doubles.TryRemove((reserve, message), out _);
+    }
+
+    /// <summary>Между порциями пускаем вперёд того, кто хочет что-то удалить: копирование может идти долго.</summary>
+    private async Task Breathe(CancellationToken stop)
+    {
+        turn.Release();
+        try
+        {
+            await Task.Delay(Pause, time, stop).ConfigureAwait(false);
+        }
+        finally
+        {
+            await turn.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Архив не запирали, и запасная группа у него та же: её могли завести заново на другом устройстве.</summary>
@@ -204,16 +252,20 @@ public sealed class Reserve
             var now = time.GetUtcNow();
             var all = Missing(chatId);
             var names = all.Select(file => file.Key).ToHashSet();
-            foreach (var name in absent.Keys.Where(name => !names.Contains(name))) absent.TryRemove(name, out _);
-            var missing = all.Where(file => now - absent.GetOrAdd(file.Key, now) >= Grace).ToList();
+            foreach (var key in absent.Keys.Where(key => key.Chat == chatId && !names.Contains(key.File))) absent.TryRemove(key, out _);
+            // Пока копирует другое устройство, не мешаем: иначе у каждого файла было бы по две копии. Своё копируем всегда.
+            var isOther = now - heard.GetValueOrDefault(reserve) < Grace;
+            var missing = all.Where(file => absent.GetOrAdd((chatId, file.Key), now) is var since && (since == DateTimeOffset.MinValue || !isOther && now - since >= Grace)).ToList();
             Show(chatId, new ReserveView(all.Count, false, null));
             if (missing.Count == 0) return all.Count > 0;
             var result = await depot.Copy(chatId, [.. missing.Take(Portion).Select(file => file.Value)], reserve, stop).ConfigureAwait(false);
-            if (IsStill(chatId, reserve, session)) Learn(chatId, result.Files, session);
+            Learn(chatId, reserve, result.Files);
+            // Чем кончилось, неизвестно: копия могла и дойти. Прежде чем делать вторую, посмотрим в самой группе.
+            if (result.Error is { Code: 0 }) scanned.TryRemove(chatId, out _);
             if (result.Error is { } error) throw error;
             // Ничего не скопировалось: этих сообщений в группе уже нет. Каталог узнает об этом при сверке.
             if (result.Files.Count == 0) return false;
-            await Task.Delay(Pause, time, stop).ConfigureAwait(false);
+            await Breathe(stop).ConfigureAwait(false);
         }
         return false;
     }
@@ -247,7 +299,7 @@ public sealed class Reserve
             // Чего не вышло скопировать, того нет и в запасной группе.
             if (result.Error is null) catalog.Change(chatId, archive => archive with { Copies = archive.Copies.RemoveRange(lost.Take(Portion).Select(copy => copy.Key).Where(name => !back.Contains(name))) }, session);
             if (result.Error is { } error) throw error;
-            await Task.Delay(Pause, time, stop).ConfigureAwait(false);
+            await Breathe(stop).ConfigureAwait(false);
         }
         await synchronizer.ReadCards(stop).ConfigureAwait(false);
         tidying[chatId] = time.GetUtcNow() + 2 * Grace;
@@ -266,16 +318,26 @@ public sealed class Reserve
     /// <param name="chatId">Группа.</param>
     /// <param name="names">Имена файлов материала.</param>
     /// <param name="erase">Удаление из основной группы.</param>
+    /// <exception cref="TdError">До запасной копии не добраться. Тогда не удаляется ничего: иначе удалённое потом вернулось бы.</exception>
     public async Task Forget(long chatId, IReadOnlyCollection<string> names, Func<Task> erase)
     {
         await turn.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (catalog.Find(chatId) is { ReserveId: not 0 and var reserve } && await Scan(chatId, reserve, catalog.Session, CancellationToken.None).ConfigureAwait(false) && catalog.Find(chatId) is { } archive)
+            // Пока ждали своей очереди, архив могли запереть.
+            if (catalog.Find(chatId) is not { } archive) throw new TdError(0, "Архив заперт");
+            if (archive.ReserveId is not 0 and var reserve)
             {
-                var copies = names.Where(archive.Copies.ContainsKey).Select(name => archive.Copies[name]).ToList();
-                if (copies.Count > 0) await depot.Delete(reserve, copies).ConfigureAwait(false);
-                catalog.Change(chatId, known => known with { Copies = known.Copies.RemoveRange(names) });
+                if (await Scan(chatId, reserve, catalog.Session, CancellationToken.None).ConfigureAwait(false) && catalog.Find(chatId) is { } known)
+                {
+                    var wanted = names.ToHashSet();
+                    var copies = known.Copies.Where(copy => wanted.Contains(copy.Key)).Select(copy => copy.Value)
+                        .Concat(doubles.Where(copy => copy.Key.Reserve == reserve && wanted.Contains(copy.Value)).Select(copy => copy.Key.Message)).ToList();
+                    if (copies.Count > 0) await depot.Delete(reserve, copies).ConfigureAwait(false);
+                    catalog.Change(chatId, before => before with { Copies = before.Copies.RemoveRange(wanted) });
+                }
+                // Если запасной группы больше нет, стирать в ней нечего.
+                else if (!ViewOf(chatId).IsLost) throw new TdError(0, "Запасная группа не прочиталась");
             }
             await erase().ConfigureAwait(false);
         }
@@ -289,7 +351,7 @@ public sealed class Reserve
     /// <summary>Запасную группу только что завели: копировать в неё можно сразу и всё.</summary>
     public async Task Begin(long chatId)
     {
-        foreach (var file in catalog.Find(chatId)?.Files.Keys ?? []) absent[file] = DateTimeOffset.MinValue;
+        foreach (var file in catalog.Find(chatId)?.Files.Keys ?? []) absent[(chatId, file)] = DateTimeOffset.MinValue;
         await Look(chatId).ConfigureAwait(false);
         Wake();
     }
@@ -311,9 +373,23 @@ public sealed class Reserve
 
     private Archive? OwnerOf(long reserve) => catalog.All.FirstOrDefault(archive => archive.ReserveId == reserve);
 
-    private void Learn(long chatId, IReadOnlyCollection<StoredFile> files, int? session = null)
+    /// <summary>Запоминает, что появилось в запасной группе.</summary>
+    private void Learn(long chatId, long reserve, IReadOnlyCollection<StoredFile> files)
     {
-        if (files.Count > 0) catalog.Change(chatId, archive => archive with { Copies = archive.Copies.SetItems(files.Select(file => KeyValuePair.Create(file.Name.ToString(), file.MessageId))) }, session);
+        if (files.Count == 0) return;
+        catalog.Change(chatId, archive =>
+        {
+            if (archive.ReserveId != reserve) return archive;
+            var copies = archive.Copies.ToBuilder();
+            foreach (var file in files)
+            {
+                var name = file.Name.ToString();
+                // Два устройства скопировали одно и то же. Остаётся то, что пришло раньше, а вторую копию надо убрать.
+                if (copies.TryGetValue(name, out var twin) && twin != file.MessageId) doubles[(reserve, Math.Max(twin, file.MessageId))] = name;
+                copies[name] = Math.Min(copies.GetValueOrDefault(name, file.MessageId), file.MessageId);
+            }
+            return archive with { Copies = copies.ToImmutable() };
+        });
     }
 
     private void Show(long chatId, ReserveView view)
