@@ -220,6 +220,28 @@ class ReserveTest : Lab() {
     }
 
     @Test
+    fun `карточка, которая не успела скопироваться, отправляется заново`() = runBlocking {
+        val (device, chat) = insured("Лиса.jpg", "Прыжок.mp4")
+        val foxes = device.engine.addCategory(chat.chatId, "Лисы")
+        device.engine.edit(chat.chatId, device.item(chat, "Лиса.jpg")!!.id) { it.copy(comment = "у реки", category = foxes) }
+        same(device, chat)
+        val reserve = reserveOf(device, chat)
+        // Группу удалили в тот миг, когда сами файлы уже скопировались, а последние карточки ещё нет.
+        val archive = device.archive(chat)
+        val cards = archive.items.values.map { it.file } + archive.categories.getValue(foxes).file
+        device.td.deleteByHand(chat)
+        until("группы нет") { device.engine.places.value.let { chat.chatId in it && it[chat.chatId] == null } }
+        device.td.deleteByHand(reserve, reserve.messages.filter { it.name in cards }.map { it.id })
+        device.engine.rescue(chat.chatId)
+        same(device, reserve)
+        assertEquals("у реки" to foxes, device.item(reserve, "Лиса.jpg")!!.let { it.comment to it.category })
+        // Прежняя правка этой карточки в запасной группе осталась, и новая должна её перевесить на любом устройстве.
+        val second = insuredSecond(device, reserve, 2)
+        assertEquals("у реки", second.item(reserve, "Лиса.jpg")!!.comment)
+        assertEquals("Лисы", second.archive(reserve).liveCategories.single().name)
+    }
+
+    @Test
     fun `когда Telegram просит подождать, копирование ждёт`() = runBlocking {
         val (device, chat) = insured("Лиса.jpg")
         cloud.copyRefusal = 429 to "Too Many Requests: retry after 20"

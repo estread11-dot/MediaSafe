@@ -279,6 +279,16 @@ class Engine(
         uploader.retry()
         val queued = outbox.items.filter { it.chatId == spare }.flatMapTo(HashSet()) { shipment -> shipment.files.map { it.name } }
         fun isKept(file: String) = file in archive.copies || file in queued
+        // Последние карточки могли не успеть скопироваться, хотя сами материалы уже там. Такие отправим заново.
+        val late = (archive.items.values.filter { held -> !isKept(held.file) && (0 until held.card.parts).all { isKept(DocName.data(held.card.id, it).toString()) } } +
+            archive.categories.values.filter { held -> !isKept(held.file) && !held.card.gone }).map { held ->
+            held.card to try {
+                synchronizer.thumbOf(chatId, held.file)
+            } catch (_: TdError) {
+                // Без миниатюры материал всё равно откроется, а вот без карточки его не найти.
+                ByteArray(0)
+            }
+        }
         catalog.move(
             chatId,
             archive.copy(
@@ -287,6 +297,7 @@ class Engine(
                 items = archive.items.filterValues { isKept(it.file) }, categories = archive.categories.filterValues { isKept(it.file) },
             ),
         )
+        late.forEach { (card, picture) -> packer.send(spare, card, picture) }
         _places.update { it - chatId }
         save()
         meet(spare)

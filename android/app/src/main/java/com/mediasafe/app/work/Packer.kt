@@ -213,9 +213,10 @@ class Packer(
             val known = catalog.find(chatId)
             val next = when (card) {
                 // День добавления от правки меняться не должен, даже если прежняя карточка его не хранила.
-                is ItemCard -> card.copy(rev = (known?.items?.get(card.id)?.card?.rev ?: 0) + 1, at = now.here(), added = card.addedAt, thumb = thumb.size)
-                is CategoryCard -> card.copy(rev = (known?.categories?.get(card.id)?.card?.rev ?: 0) + 1, at = now.here(), thumb = thumb.size)
-                is ReserveCard -> card.copy(rev = (known?.reserve?.card?.rev ?: 0) + 1, at = now.here())
+                // Каталог мог забыть карточку, а в группе лежит её прежняя правка: новая всё равно должна быть старше.
+                is ItemCard -> card.copy(rev = maxOf((known?.items?.get(card.id)?.card?.rev ?: 0) + 1, card.rev), at = now.here(), added = card.addedAt, thumb = thumb.size)
+                is CategoryCard -> card.copy(rev = maxOf((known?.categories?.get(card.id)?.card?.rev ?: 0) + 1, card.rev), at = now.here(), thumb = thumb.size)
+                is ReserveCard -> card.copy(rev = maxOf((known?.reserve?.card?.rev ?: 0) + 1, card.rev), at = now.here())
             }
             val place = outbox.draft(name.id)
             outbox.accept(Shipment(name.id, chatId, now.toEpochMilli(), listOf(write(place, name, next, thumb, key)), about = next.id))

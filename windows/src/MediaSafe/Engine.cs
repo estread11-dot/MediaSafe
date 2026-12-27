@@ -265,6 +265,10 @@ public sealed class Engine
         Uploader.Retry();
         var queued = Outbox.Items.Where(shipment => shipment.ChatId == reserve).SelectMany(shipment => shipment.Files).Select(file => file.Name).ToHashSet();
         bool IsKept(string file) => archive.Copies.ContainsKey(file) || queued.Contains(file);
+        // Последние карточки могли не успеть скопироваться, хотя сами материалы уже там. Такие отправим заново.
+        var late = new List<(Card Card, byte[] Picture)>();
+        foreach (var held in archive.Items.Values.Where(held => !IsKept(held.File) && Enumerable.Range(0, held.Card.Parts).All(part => IsKept(DocName.Data(held.Card.Id, part).ToString())))) late.Add((held.Card, await PictureOf(held.File).ConfigureAwait(false)));
+        foreach (var held in archive.Categories.Values.Where(held => !IsKept(held.File) && !held.Card.Gone)) late.Add((held.Card, await PictureOf(held.File).ConfigureAwait(false)));
         Catalog.Move(chatId, archive with
         {
             // У запасной группы логотипа нет, поэтому остаётся прежний, пока ей не поставят свой.
@@ -272,6 +276,7 @@ public sealed class Engine
             Items = archive.Items.RemoveRange(archive.Items.Where(item => !IsKept(item.Value.File)).Select(item => item.Key)),
             Categories = archive.Categories.RemoveRange(archive.Categories.Where(item => !IsKept(item.Value.File)).Select(item => item.Key)),
         });
+        foreach (var (card, picture) in late) Packer.Send(reserve, card, picture);
         places.TryRemove(chatId, out _);
         Save();
         if (await Chats.Find(reserve).ConfigureAwait(false) is { } info) Place(reserve, info);
@@ -279,6 +284,19 @@ public sealed class Engine
         // Другое устройство могло восстановить этот архив раньше. Тогда новая запасная группа у него уже есть.
         if (await Synchronizer.Sync(reserve, whole: true, CancellationToken.None).ConfigureAwait(false)) await Synchronizer.ReadCards(CancellationToken.None).ConfigureAwait(false);
         await Insure(reserve).ConfigureAwait(false);
+
+        // Без миниатюры материал всё равно откроется, а вот без карточки его не найти.
+        async Task<byte[]> PictureOf(string file)
+        {
+            try
+            {
+                return await Synchronizer.ThumbOf(chatId, file, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (TdError)
+            {
+                return [];
+            }
+        }
     }
 
     /// <summary>Стирает материал из Telegram вместе со всеми его карточками. Вернуть его будет нельзя.</summary>

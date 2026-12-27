@@ -225,6 +225,30 @@ public sealed class ReserveTests : LabTests
     }
 
     [Fact]
+    public async Task A_card_that_was_not_copied_in_time_is_sent_again()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4");
+        var foxes = device.Engine.AddCategory(chat.ChatId, "Лисы");
+        await device.Engine.Edit(chat.ChatId, device.Item(chat, "Лиса.jpg")!.Id, card => card with { Comment = "у реки", Category = foxes });
+        await Same(device, chat);
+        var reserve = ReserveOf(device, chat);
+        // Группу удалили в тот миг, когда сами файлы уже скопировались, а последние карточки ещё нет.
+        var archive = device.Archive(chat);
+        string[] cards = [archive.Items.Values.Single(held => held.Card.Name == "Лиса.jpg").File, archive.Items.Values.Single(held => held.Card.Name == "Прыжок.mp4").File, archive.Categories[foxes].File];
+        device.Td.DeleteByHand(chat);
+        await Until(() => device.Engine.TryPlace(chat.ChatId, out var info) && info is null, "группы нет");
+        device.Td.DeleteByHand(reserve, [.. reserve.Messages.Where(message => cards.Contains(message.Name)).Select(message => message.Id)]);
+        await device.Engine.Rescue(chat.ChatId);
+        await Same(device, reserve);
+        var fox = device.Item(reserve, "Лиса.jpg")!;
+        Assert.Equal(("у реки", "Лисы"), (fox.Comment, device.Archive(reserve).Categories[fox.Category].Card.Name));
+        // Прежняя правка этой карточки в запасной группе осталась, и новая должна её перевесить на любом устройстве.
+        var second = await Second(device, reserve, 2);
+        Assert.Equal("у реки", second.Item(reserve, "Лиса.jpg")!.Comment);
+        Assert.NotNull(second.Item(reserve, "Прыжок.mp4"));
+    }
+
+    [Fact]
     public async Task When_telegram_asks_to_wait_copying_waits()
     {
         var (device, chat) = await Insured("Лиса.jpg");

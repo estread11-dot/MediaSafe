@@ -184,7 +184,8 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
         // День добавления от правки меняться не должен, даже если прежняя карточка его не хранила.
         if (card is ItemCard item) card = item with { Added = item.AddedAt, Thumb = thumb.Length };
         if (card is CategoryCard category) card = category with { Thumb = thumb.Length };
-        card = card with { Rev = rev + 1, At = now };
+        // Каталог мог забыть карточку, а в группе лежит её прежняя правка: новая всё равно должна быть старше.
+        card = card with { Rev = Math.Max(rev + 1, card.Rev), At = now };
         var file = Seal(place, name, card, thumb, key);
         outbox.Accept(new Shipment { Id = name.Id, ChatId = chatId, About = card.Id, Created = now, Files = [file] });
         catalog.Change(chatId, archive => archive.With(card, name.ToString()));
