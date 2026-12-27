@@ -291,6 +291,8 @@ class Engine(
         save()
         meet(spare)
         look()
+        // Другое устройство могло восстановить этот архив раньше. Тогда новая запасная группа у него уже есть.
+        synchronizer.sync(spare, whole = true)
         insure(spare)
         return spare
     }

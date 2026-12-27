@@ -184,6 +184,42 @@ class ReserveTest : Lab() {
     }
 
     @Test
+    fun `о новой запасной группе узнаёт и второе устройство`() = runBlocking {
+        val (device, chat) = insured("Лиса.jpg", "Прыжок.mp4", "Пёс.jpg")
+        val second = insuredSecond(device, chat, 3)
+        until("второе устройство знает запасную группу") { second.archive(chat).copies.size == chat.messages.size }
+        device.td.deleteByHand(reserveOf(device, chat))
+        device.engine.reserve.look(chat.chatId)
+        device.engine.insure(chat.chatId)
+        same(device, chat)
+        val reserve = reserveOf(device, chat)
+        until("второе устройство узнало о новой") { second.archive(chat).reserveId == reserve.chatId }
+        // Номера сообщений в новой группе другие. Удаление по прежним номерам стёрло бы чужое, а удалённое вернулось бы.
+        second.engine.erase(chat.chatId, second.item(chat, "Лиса.jpg")!!)
+        until("удалено в обеих группах") { names(chat) == names(reserve) && device.archive(chat).items.size == 2 }
+        delay(1500)
+        assertEquals(setOf("Прыжок.mp4", "Пёс.jpg"), device.archive(chat).items.values.map { it.card.name }.toSet())
+        same(device, chat)
+    }
+
+    @Test
+    fun `два устройства восстанавливают одну группу, а не заводят третью`() = runBlocking {
+        val (device, chat) = insured("Лиса.jpg", "Прыжок.mp4")
+        val second = insuredSecond(device, chat, 2)
+        val reserve = reserveOf(device, chat)
+        device.td.deleteByHand(chat)
+        for (known in listOf(device, second)) until("обе программы заметили, что группы нет") { known.engine.places.value.let { chat.chatId in it && it[chat.chatId] == null } }
+        device.engine.rescue(chat.chatId)
+        same(device, reserve)
+        val groups = cloud.chats.size
+        second.engine.rescue(chat.chatId)
+        assertEquals(groups, cloud.chats.size)
+        assertEquals(device.archive(reserve).reserveId, second.archive(reserve).reserveId)
+        assertEquals(2, second.archive(reserve).items.size)
+        same(second, reserve)
+    }
+
+    @Test
     fun `когда Telegram просит подождать, копирование ждёт`() = runBlocking {
         val (device, chat) = insured("Лиса.jpg")
         cloud.copyRefusal = 429 to "Too Many Requests: retry after 20"

@@ -51,7 +51,9 @@ class Reserve(
 
     /** Копирование и удаление не должны пересекаться: иначе копия легла бы в группу уже после удаления. */
     private val turn = Mutex()
-    private val scanned = ConcurrentHashMap<Long, Instant>()
+
+    /** Какую запасную группу и когда просмотрели. */
+    private val scanned = ConcurrentHashMap<Long, Pair<Long, Instant>>()
     private val noticed = ConcurrentHashMap<Long, Instant>()
 
     /** Когда ещё раз просмотреть группу после возвращения: другое устройство могло возвращать то же самое. */
@@ -143,7 +145,7 @@ class Reserve(
     private suspend fun scan(chatId: Long, reserve: Long, session: Int): Boolean {
         val moment = now()
         val last = scanned[chatId]
-        if (last != null && Duration.between(last, moment) < SCAN_EVERY && !viewOf(chatId).isLost) return true
+        if (last != null && last.first == reserve && Duration.between(last.second, moment) < SCAN_EVERY && !viewOf(chatId).isLost) return true
         if (chats.find(reserve)?.canSend != true) {
             show(chatId, ReserveView(isLost = true))
             return false
@@ -165,17 +167,20 @@ class Reserve(
             if (page.next == 0L) break
             from = page.next
         }
-        if (catalog.state.value == null || catalog.session != session) return false
+        if (!isStill(chatId, reserve, session)) return false
         if (extra.isNotEmpty()) depot.delete(reserve, extra)
-        catalog.change(chatId, session) { archive -> archive.copy(copies = copies + archive.copies.filterValues { it > newest }) }
-        scanned[chatId] = moment
+        catalog.change(chatId, session) { archive -> if (archive.reserveId != reserve) archive else archive.copy(copies = copies + archive.copies.filterValues { it > newest }) }
+        scanned[chatId] = reserve to moment
         show(chatId, ReserveView(missing(chatId).size))
         return true
     }
 
+    /** Архив не запирали, и запасная группа у него та же: её могли завести заново на другом устройстве. */
+    private fun isStill(chatId: Long, reserve: Long, session: Int) = catalog.state.value != null && catalog.session == session && catalog.find(chatId)?.reserveId == reserve
+
     /** Копирует в запасную группу то, чего там ещё нет. Правда, если с некоторыми файлами решили подождать. */
     private suspend fun copy(chatId: Long, reserve: Long, session: Int): Boolean {
-        while (catalog.state.value != null && catalog.session == session && catalog.find(chatId) != null) {
+        while (isStill(chatId, reserve, session)) {
             val moment = now()
             val all = missing(chatId)
             val names = all.mapTo(HashSet()) { it.first }
@@ -184,7 +189,7 @@ class Reserve(
             show(chatId, ReserveView(all.size))
             if (missing.isEmpty()) return all.isNotEmpty()
             val result = depot.copy(chatId, missing.take(PORTION).map { it.second }, reserve)
-            learn(chatId, result.files, session)
+            if (isStill(chatId, reserve, session)) learn(chatId, result.files, session)
             result.error?.let { throw it }
             // Ничего не скопировалось: этих сообщений в группе уже нет. Каталог узнает об этом при сверке.
             if (result.files.isEmpty()) return false
@@ -205,10 +210,10 @@ class Reserve(
         }
         if (Duration.between(noticed.getOrPut(chatId) { moment }, moment) < GRACE) return true
         // Каталог мог и отстать. Прежде чем что-то возвращать, смотрим саму группу целиком.
-        if (!synchronizer.sync(chatId, whole = true) || catalog.session != session) return false
+        if (!synchronizer.sync(chatId, whole = true) || !isStill(chatId, reserve, session)) return false
         noticed.remove(chatId)
         val items = HashSet<String>()
-        while (true) {
+        while (isStill(chatId, reserve, session)) {
             val lost = lost(chatId).take(PORTION)
             if (lost.isEmpty()) break
             val result = depot.copy(reserve, lost.map { it.second }, chatId)

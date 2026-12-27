@@ -65,6 +65,29 @@ public sealed class FoldersTests : LabTests
         Assert.DoesNotContain("Лисы", System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(device.Folder, "folders.bin"))));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task After_the_group_is_restored_the_same_folders_go_on_working(bool hasCategory)
+    {
+        var (device, chat) = await WithFolders();
+        if (hasCategory)
+        {
+            device.Engine.AddCategory(chat.ChatId, "Лисы");
+            await Until(() => Directory.Exists(At("Лисы")), "папка категории");
+        }
+        await Sent(device);
+        await device.Engine.Insure(chat.ChatId);
+        await Until(() => device.Engine.Reserve.ViewOf(chat.ChatId) is { Left: 0 } && device.Archive(chat).Copies.Count > 0, "застрахована");
+        device.Td.DeleteByHand(chat);
+        await Until(() => device.Engine.TryPlace(chat.ChatId, out var info) && info is null, "группы нет");
+        await device.Engine.Rescue(chat.ChatId);
+        var home = Cloud.Chats.Single(known => known.Title == "Мой архив" && known != chat);
+        await Gone(Put(hasCategory ? At("Лисы") : At(), "Лиса.jpg"));
+        Assert.Equal(hasCategory ? "Лисы" : "", CategoryOf(device, home, "Лиса.jpg"));
+        Assert.Equal(["Мой архив"], Directory.GetDirectories(Root).Select(Path.GetFileName));
+    }
+
     [Fact]
     public async Task Whoever_trusts_the_program_can_skip_the_bin()
     {

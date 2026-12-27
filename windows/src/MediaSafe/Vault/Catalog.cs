@@ -89,9 +89,16 @@ public sealed record Archive
     {
         ItemCard item => Settle(Items.GetValueOrDefault(item.Id), new Held<ItemCard>(item, file), (archive, held) => archive with { Items = archive.Items.SetItem(item.Id, held) }),
         CategoryCard category => Settle(Categories.GetValueOrDefault(category.Id), new Held<CategoryCard>(category, file), (archive, held) => archive with { Categories = archive.Categories.SetItem(category.Id, held) }),
-        ReserveCard reserve => Settle(Reserve, new Held<ReserveCard>(reserve, file), (archive, held) => archive with { Reserve = held }),
+        ReserveCard reserve => Settle(Reserve, new Held<ReserveCard>(reserve, file), (archive, held) => archive.Insured(held)),
         _ => this,
     };
+
+    /// <summary>Запасная группа могла смениться. Что лежит в новой, ещё неизвестно, а номера сообщений из прежней к ней не подходят.</summary>
+    private Archive Insured(Held<ReserveCard> held)
+    {
+        var next = this with { Reserve = held };
+        return next.ReserveId == ReserveId ? next : next with { Copies = Copies.Clear() };
+    }
 
     private Archive Settle<T>(Held<T>? known, Held<T> fresh, Func<Archive, Held<T>, Archive> put) where T : Card
     {

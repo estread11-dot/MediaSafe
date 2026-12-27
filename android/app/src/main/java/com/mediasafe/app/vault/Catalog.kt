@@ -115,7 +115,9 @@ data class Archive(
             is CategoryCard -> settle(categories, card, file, old)
             is ReserveCard -> settle(reserves, card, file, old)
         }
-        return copy(items = items, categories = categories, reserve = reserves[ReserveCard.ONLY], old = old)
+        val next = copy(items = items, categories = categories, reserve = reserves[ReserveCard.ONLY], old = old)
+        // Запасная группа могла смениться. Что лежит в новой, ещё неизвестно, а номера сообщений из прежней к ней не подходят.
+        return if (next.reserveId == reserveId) next else next.copy(copies = emptyMap())
     }
 
     fun with(card: Card, file: String) = with(listOf(card to file))

@@ -192,6 +192,7 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
         }
         if (!IsCatalogReady()) return Soon;
         var before = links;
+        Adopt();
         var isUnsettled = Tidy(settings.Root);
         if (!links.SequenceEqual(before)) book.Write(key, links);
         if (!IsPaused) isUnsettled |= Take(settings.Root);
@@ -214,6 +215,20 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
 
     /// <summary>Пока каталог читается, категорий может не хватать: папки показались бы лишними, а файлы попали бы не туда.</summary>
     private bool IsCatalogReady() => engine.Synchronizer.View.Left == 0 && engine.Catalog.All.All(archive => archive.IsComplete || engine.TryPlace(archive.ChatId, out var info) && info is null);
+
+    /// <summary>
+    /// Архив переехал в запасную группу, а папки записаны ещё за прежней. Узнаём их по категориям: номера у них
+    /// случайные и при переезде не меняются. Если категорий не было, остаётся название.
+    /// </summary>
+    private void Adopt()
+    {
+        foreach (var archive in engine.Catalog.All.Where(archive => Home(archive.ChatId) is null))
+        {
+            var orphans = links.Where(link => engine.Catalog.Find(link.ChatId) is null).ToList();
+            var known = orphans.FirstOrDefault(link => link.Category.Length > 0 && archive.Categories.ContainsKey(link.Category)) ?? orphans.FirstOrDefault(link => link.Category.Length == 0 && link.Name == archive.Title);
+            if (known is not null) links = [.. links.Select(link => link.ChatId == known.ChatId ? link with { ChatId = archive.ChatId } : link)];
+        }
+    }
 
     /// <summary>Приводит папки и категории в соответствие. Правда, если с какой-то новой папкой решили подождать.</summary>
     private bool Tidy(string root)
@@ -244,6 +259,7 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
             ChatId = archive.ChatId, Name = archive.Title,
             Folder = FolderNames.Free(FolderNames.ForFolder(archive.Title), busy => File.Exists(Path.Combine(root, busy)) || Directory.Exists(Path.Combine(root, busy)) && !Scanner.IsEmpty(Path.Combine(root, busy)) || links.Any(link => link.Category.Length == 0 && IsSame(link.Folder, busy))),
         });
+        if (home.Name != archive.Title) Put(home with { Name = archive.Title });
         var place = Path.Combine(root, home.Folder);
 
         var live = archive.LiveCategories.ToDictionary(category => category.Id);
@@ -417,8 +433,19 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
                 Later(leftover);
                 continue;
             }
+            bool isThere;
+            try
+            {
+                isThere = !messages.Value.IsEmpty && await engine.Depot.Has(leftover.ChatId, messages.Value).ConfigureAwait(false);
+            }
+            catch (TdError e) when (!Refusal.IsConnection(e) && Refusal.Of(e).Reason != RefusalReason.Busy)
+            {
+                // Группы больше нет. Когда архив переедет в запасную, файл найдётся там или уйдёт заново.
+                leftovers.TryRemove(leftover.File.Path, out _);
+                continue;
+            }
             // Пока файл ждал, материал могли удалить. Тогда единственная копия здесь, и трогать её нельзя.
-            if (messages.Value.IsEmpty || !await engine.Depot.Has(leftover.ChatId, messages.Value).ConfigureAwait(false))
+            if (!isThere)
             {
                 Leave(leftover);
                 continue;

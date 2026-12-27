@@ -276,6 +276,8 @@ public sealed class Engine
         Save();
         if (await Chats.Find(reserve).ConfigureAwait(false) is { } info) Place(reserve, info);
         Look();
+        // Другое устройство могло восстановить этот архив раньше. Тогда новая запасная группа у него уже есть.
+        if (await Synchronizer.Sync(reserve, whole: true, CancellationToken.None).ConfigureAwait(false)) await Synchronizer.ReadCards(CancellationToken.None).ConfigureAwait(false);
         await Insure(reserve).ConfigureAwait(false);
     }
 

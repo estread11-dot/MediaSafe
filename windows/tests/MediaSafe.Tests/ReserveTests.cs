@@ -187,6 +187,44 @@ public sealed class ReserveTests : LabTests
     }
 
     [Fact]
+    public async Task A_reserve_made_again_is_followed_by_the_other_device_too()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4", "Пёс.jpg");
+        var second = await Second(device, chat, 3);
+        await Until(() => second.Engine.Reserve.ViewOf(chat.ChatId) is { Left: 0, IsLost: false } && second.Archive(chat).Copies.Count == chat.Messages.Count, "второе устройство знает запасную группу");
+        device.Td.DeleteByHand(ReserveOf(device, chat));
+        await device.Engine.Reserve.Look(chat.ChatId);
+        await device.Engine.Insure(chat.ChatId);
+        await Same(device, chat);
+        var reserve = ReserveOf(device, chat);
+        await Until(() => second.Archive(chat).ReserveId == reserve.ChatId, "второе устройство узнало о новой");
+        // Номера сообщений в новой группе другие. Удаление по прежним номерам стёрло бы чужое, а удалённое вернулось бы.
+        await second.Engine.Erase(chat.ChatId, second.Item(chat, "Лиса.jpg")!);
+        await Until(() => Names(chat).SequenceEqual(Names(reserve)) && device.Archive(chat).Items.Count == 2, "удалено в обеих группах");
+        await Task.Delay(1500);
+        Assert.Equal(["Пёс.jpg", "Прыжок.mp4"], device.Archive(chat).Items.Values.Select(held => held.Card.Name).Order());
+        await Same(device, chat);
+    }
+
+    [Fact]
+    public async Task Two_devices_restore_the_same_group_without_a_third_one()
+    {
+        var (device, chat) = await Insured("Лиса.jpg", "Прыжок.mp4");
+        var second = await Second(device, chat, 2);
+        var reserve = ReserveOf(device, chat);
+        device.Td.DeleteByHand(chat);
+        foreach (var known in new[] { device, second }) await Until(() => known.Engine.TryPlace(chat.ChatId, out var info) && info is null, "обе программы заметили, что группы нет");
+        await device.Engine.Rescue(chat.ChatId);
+        await Same(device, reserve);
+        var groups = Cloud.Chats.Count;
+        await second.Engine.Rescue(chat.ChatId);
+        Assert.Equal(groups, Cloud.Chats.Count);
+        Assert.Equal(device.Archive(reserve).ReserveId, second.Archive(reserve).ReserveId);
+        Assert.Equal(2, second.Archive(reserve).Items.Count);
+        await Same(second, reserve);
+    }
+
+    [Fact]
     public async Task When_telegram_asks_to_wait_copying_waits()
     {
         var (device, chat) = await Insured("Лиса.jpg");

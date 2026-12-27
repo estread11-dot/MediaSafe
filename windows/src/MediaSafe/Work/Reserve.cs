@@ -45,7 +45,8 @@ public sealed class Reserve
     /// <summary>Копирование и удаление не должны пересекаться: иначе копия легла бы в группу уже после удаления.</summary>
     private readonly SemaphoreSlim turn = new(1, 1);
 
-    private readonly ConcurrentDictionary<long, DateTimeOffset> scanned = new();
+    /// <summary>Какую запасную группу и когда просмотрели.</summary>
+    private readonly ConcurrentDictionary<long, (long Reserve, DateTimeOffset At)> scanned = new();
     private readonly ConcurrentDictionary<long, DateTimeOffset> noticed = new();
 
     /// <summary>Когда ещё раз просмотреть группу после возвращения: другое устройство могло возвращать то же самое.</summary>
@@ -158,7 +159,7 @@ public sealed class Reserve
     private async Task<bool> Scan(long chatId, long reserve, int session, CancellationToken stop)
     {
         var now = time.GetUtcNow();
-        if (scanned.TryGetValue(chatId, out var last) && now - last < ScanEvery && !ViewOf(chatId).IsLost) return true;
+        if (scanned.TryGetValue(chatId, out var last) && last.Reserve == reserve && now - last.At < ScanEvery && !ViewOf(chatId).IsLost) return true;
         if (await chats.Find(reserve).ConfigureAwait(false) is not { CanSend: true })
         {
             Show(chatId, new ReserveView(0, IsLost: true, null));
@@ -183,19 +184,22 @@ public sealed class Reserve
             if (page.Next == 0) break;
             from = page.Next;
         }
-        if (!catalog.IsOpen || catalog.Session != session) return false;
+        if (!IsStill(chatId, reserve, session)) return false;
         if (extra.Count > 0) await depot.Delete(reserve, extra).ConfigureAwait(false);
-        catalog.Change(chatId, archive => archive with { Copies = copies.ToImmutable().SetItems(archive.Copies.Where(copy => copy.Value > newest)) }, session);
-        scanned[chatId] = now;
+        catalog.Change(chatId, archive => archive.ReserveId != reserve ? archive : archive with { Copies = copies.ToImmutable().SetItems(archive.Copies.Where(copy => copy.Value > newest)) }, session);
+        scanned[chatId] = (reserve, now);
         Show(chatId, new ReserveView(Missing(chatId).Count, false, null));
         return true;
     }
+
+    /// <summary>Архив не запирали, и запасная группа у него та же: её могли завести заново на другом устройстве.</summary>
+    private bool IsStill(long chatId, long reserve, int session) => catalog.IsOpen && catalog.Session == session && catalog.Find(chatId)?.ReserveId == reserve;
 
     /// <summary>Копирует в запасную группу то, чего там ещё нет.</summary>
     /// <returns>Правда, если с некоторыми файлами решили подождать.</returns>
     private async Task<bool> Copy(long chatId, long reserve, int session, CancellationToken stop)
     {
-        while (catalog.IsOpen && catalog.Session == session && catalog.Find(chatId) is not null)
+        while (IsStill(chatId, reserve, session))
         {
             var now = time.GetUtcNow();
             var all = Missing(chatId);
@@ -205,7 +209,7 @@ public sealed class Reserve
             Show(chatId, new ReserveView(all.Count, false, null));
             if (missing.Count == 0) return all.Count > 0;
             var result = await depot.Copy(chatId, [.. missing.Take(Portion).Select(file => file.Value)], reserve, stop).ConfigureAwait(false);
-            Learn(chatId, result.Files, session);
+            if (IsStill(chatId, reserve, session)) Learn(chatId, result.Files, session);
             if (result.Error is { } error) throw error;
             // Ничего не скопировалось: этих сообщений в группе уже нет. Каталог узнает об этом при сверке.
             if (result.Files.Count == 0) return false;
@@ -228,10 +232,10 @@ public sealed class Reserve
         }
         if (now - noticed.GetOrAdd(chatId, now) < Grace) return true;
         // Каталог мог и отстать. Прежде чем что-то возвращать, смотрим саму группу целиком.
-        if (!await synchronizer.Sync(chatId, whole: true, stop).ConfigureAwait(false) || catalog.Session != session) return false;
+        if (!await synchronizer.Sync(chatId, whole: true, stop).ConfigureAwait(false) || !IsStill(chatId, reserve, session)) return false;
         noticed.TryRemove(chatId, out _);
         var items = new HashSet<string>();
-        while (Lost(chatId) is { Count: > 0 } lost)
+        while (IsStill(chatId, reserve, session) && Lost(chatId) is { Count: > 0 } lost)
         {
             var result = await depot.Copy(reserve, [.. lost.Take(Portion).Select(copy => copy.Value)], chatId, stop).ConfigureAwait(false);
             foreach (var file in result.Files)
