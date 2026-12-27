@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mediasafe.app.R
 import java.time.LocalDate
 import java.time.YearMonth
@@ -68,7 +69,8 @@ object Calendars {
 @Composable
 fun CalendarBox(model: AppModel, tiles: List<Tile>, start: LocalDate, close: () -> Unit) {
     val today = LocalDate.now()
-    val content = remember(tiles) { Feed.days(tiles) }
+    val options by model.engine.options.state.collectAsStateWithLifecycle()
+    val content = remember(tiles, options.hideVideos) { Feed.days(tiles, options.hideVideos) }
     val first = YearMonth.from(content.keys.minOrNull() ?: today)
     val last = YearMonth.from(maxOf(content.keys.maxOrNull() ?: today, today))
     var month by remember { mutableStateOf(YearMonth.from(start)) }

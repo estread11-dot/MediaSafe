@@ -90,7 +90,8 @@ object Feed {
     }
 
     /** В какие дни что добавляли. */
-    fun days(tiles: List<Tile>): Map<LocalDate, DayContent> = tiles.sortedBy { it.item.addedAt.toInstant() }.groupBy { it.added.toLocalDate() }.mapValues { (_, all) -> DayContent(all.size, all.firstOrNull { it.isVisual }) }
+    fun days(tiles: List<Tile>, hideVideos: Boolean = false): Map<LocalDate, DayContent> = tiles.sortedBy { it.item.addedAt.toInstant() }.groupBy { it.added.toLocalDate() }
+        .mapValues { (_, all) -> DayContent(all.size, all.firstOrNull { it.isVisual && !(hideVideos && it.item.type == ItemType.VIDEO) }) }
 
     /** Место этого дня в ленте, а если в него ничего не добавляли, ближайшего следующего. Минус один, если лента пуста. */
     fun placeOf(rows: List<FeedRow>, day: LocalDate): Int = rows.indexOfFirst { it is FeedRow.Day && it.day >= day }.takeIf { it >= 0 } ?: rows.indexOfLast { it is FeedRow.Day }

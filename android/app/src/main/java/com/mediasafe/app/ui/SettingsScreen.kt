@@ -85,6 +85,7 @@ fun SettingsScreen(model: AppModel) {
                 }
             }
             Toggle(R.drawable.ic_eye, "Прятать на снимках экрана", "И в списке недавних приложений.", options.hideOnShots) { on -> engine.options.update { it.copy(hideOnShots = on) } }
+            Toggle(R.drawable.ic_video, "Прятать картинки видео", "Вместо них будет заглушка, и в ленте видео сами не заиграют. Посторонний не увидит, что в них.", options.hideVideos) { on -> engine.options.update { it.copy(hideVideos = on) } }
             RowAction(R.drawable.ic_lock, "Сменить пароль архива") { model.ask(Dialog.Password) }
             RowAction(R.drawable.ic_key, "Ключ восстановления") { model.ask(Dialog.Recovery) }
             RowAction(R.drawable.ic_shield, "Страховка от удаления") { model.ask(Dialog.Insurance) }

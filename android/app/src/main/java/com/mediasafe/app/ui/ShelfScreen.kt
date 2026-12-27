@@ -303,6 +303,7 @@ private fun TileBox(model: AppModel, tile: Tile, fate: Fate, chosen: Boolean, pr
 ) {
     val picture = rememberThumb(model, tile)
     if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    if (tile.item.thumb > 0 && isVeiled(model, tile)) Veil()
     if (tile.item.thumb == 0) Column(Modifier.padding(6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
         Box(Modifier.size(40.dp).background(skin.accent, CircleShape), Alignment.Center) { Icon(painterResource(tile.item.type.icon), null, Modifier.size(21.dp), Color.White) }
         Text(tile.caption, color = skin.ink, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
@@ -324,6 +325,7 @@ private fun ListRow(model: AppModel, tile: Tile, fate: Fate, chosen: Boolean, pr
 ) {
     Box(Modifier.size(54.dp).clip(RoundedCornerShape(8.dp)).background(skin.tile), Alignment.Center) {
         val picture = rememberThumb(model, tile)
+        if (tile.item.thumb > 0 && isVeiled(model, tile)) Veil()
         if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) else if (tile.item.thumb == 0) Icon(painterResource(tile.item.type.icon), null, Modifier.size(24.dp), skin.accent)
         Mark(fate, 34)
         if (chosen) Box(Modifier.fillMaxSize().background(Color(0x9940A7E3)), Alignment.Center) { Icon(painterResource(R.drawable.ic_check), null, Modifier.size(24.dp), Color.White) }

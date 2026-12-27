@@ -63,8 +63,8 @@ class ShelfTest {
 
     /** Материал, добавленный в этот миг. */
     private fun added(name: String, moment: String, category: String = "", comment: String = "", width: Int = 4000, height: Int = 3000): Tile {
-        val type = if (name.endsWith("mp3")) ItemType.AUDIO else ItemType.PHOTO
-        return Tile(-1, Held(ItemCard(name, at = day("2026-12-26"), name = name, type = type, created = day("2020-01-01"), added = LocalDateTime.parse(moment).atZone(ZoneId.systemDefault()).toOffsetDateTime(), category = category, comment = comment, width = width, height = height, thumb = if (type == ItemType.PHOTO) 100 else 0), name), category)
+        val type = if (name.endsWith("mp3")) ItemType.AUDIO else if (name.endsWith(".mp4")) ItemType.VIDEO else ItemType.PHOTO
+        return Tile(-1, Held(ItemCard(name, at = day("2026-12-26"), name = name, type = type, created = day("2020-01-01"), added = LocalDateTime.parse(moment).atZone(ZoneId.systemDefault()).toOffsetDateTime(), category = category, comment = comment, width = width, height = height, thumb = if (type == ItemType.AUDIO) 0 else 100), name), category)
     }
 
     @Test
@@ -89,6 +89,11 @@ class ShelfTest {
         val days = Feed.days(rows.filterIsInstance<FeedRow.Message>().flatMap { it.tiles })
         assertEquals(listOf(1, 5, 1), days.toSortedMap().values.map { it.count })
         assertEquals("2.jpg", days.getValue(LocalDate.parse("2026-12-25")).picture!!.item.name)
+        // Картинки видео спрятаны: день показывает первую фотографию, а если её нет, то ничего.
+        val videos = listOf(added("7.mp4", "2026-12-24T09:00:00", "Лисы"), added("8.jpg", "2026-12-24T09:30:00", "Лисы"), added("9.mp4", "2026-12-23T09:00:00", "Лисы"))
+        fun pictures(hide: Boolean) = Feed.days(videos, hide).toSortedMap().values.map { it.picture?.item?.name }
+        assertEquals(listOf("9.mp4", "7.mp4"), pictures(hide = false))
+        assertEquals(listOf(null, "8.jpg"), pictures(hide = true))
         // В одном альбоме не больше десяти снимков.
         val many = Feed.lay((10..33).map { added("$it.jpg", "2026-12-25T10:00:$it") }, named = false, today = today)
         assertEquals(listOf(10, 10, 4), many.filterIsInstance<FeedRow.Message>().map { it.tiles.size })

@@ -65,6 +65,9 @@ data class Options(
     /** Запрещать снимки экрана. */
     val hideOnShots: Boolean = true,
 
+    /** Вместо картинок видео стоят заглушки: посторонний не увидит, что в них. */
+    val hideVideos: Boolean = false,
+
     /** Пользователь подтвердил, что сохранил ключ восстановления в надёжном месте. */
     val keySaved: Boolean = false,
 

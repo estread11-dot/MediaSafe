@@ -73,13 +73,15 @@ import com.mediasafe.app.R
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.DocName
 import com.mediasafe.app.vault.ItemType
+import java.time.LocalDate
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.LocalDate
-import kotlin.math.abs
 
 /** Готовая лента и для какого места она собрана. */
 private class Laid(val place: Any, val rows: List<FeedRow>, val tiles: List<Tile>)
@@ -194,8 +196,10 @@ private fun Videos(model: AppModel, state: LazyListState, shown: Laid?, bounds: 
             videos.stop()
         }
     }
-    val busy = model.viewing != null || !visible
-    LaunchedEffect(shown, busy, options.feedVideo) {
+    val busy = model.viewing != null || !visible || options.hideVideos
+    // Пока шифруются новые файлы, лента бежит, и каждое добавленное видео начинало бы играть. Новые ждут конца.
+    val importing by remember { model.engine.importer.view.map { it != null }.distinctUntilChanged() }.collectAsStateWithLifecycle(false)
+    LaunchedEffect(shown, busy, options.feedVideo, importing) {
         if (busy) return@LaunchedEffect videos.stop()
         val tiles = shown?.tiles.orEmpty().filter { it.item.type == ItemType.VIDEO }.associateBy { it.key }
         bounds.keys.retainAll(tiles.keys)
@@ -208,7 +212,7 @@ private fun Videos(model: AppModel, state: LazyListState, shown: Laid?, bounds: 
                 val part = place.boundsInWindow()
                 if (part.height < place.size.height * 0.6f || part.height <= 0) null else tiles[key]?.let { it to abs(part.center.y - middle) }
             }
-            videos.show(seen.sortedBy { it.second }.map { it.first })
+            videos.show(seen.sortedBy { it.second }.map { it.first }, hold = importing)
         }
     }
 }
@@ -309,7 +313,7 @@ private fun TimeMark(time: String, fate: Fate, color: Color) {
 
 @Composable
 fun rememberThumb(model: AppModel, tile: Tile): ImageBitmap? {
-    if (tile.item.thumb == 0) return null
+    if (tile.item.thumb == 0 || isVeiled(model, tile)) return null
     val picture by produceState(model.thumbNow(tile.held.file), tile.held.file) { if (value == null) value = model.thumb(tile.chatId, tile.held.file) }
     return picture
 }
@@ -336,6 +340,7 @@ private fun PictureTile(model: AppModel, tile: Tile, fate: Fate, modifier: Modif
 ) {
     val picture = (if (large) rememberSharp(model, tile) else null) ?: rememberThumb(model, tile)
     if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    if (isVeiled(model, tile)) Veil()
     if (tile.item.type == ItemType.VIDEO) {
         val movie = model.videos.playing[tile.key]
         Box(Modifier.fillMaxSize().onGloballyPositioned { bounds[tile.key] = it })

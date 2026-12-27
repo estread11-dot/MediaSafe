@@ -53,9 +53,12 @@ class FeedVideos(private val model: AppModel) {
     private val refused = HashSet<String>()
     private val places = HashMap<String, Long>()
 
-    /** @param visible видео на экране, самые заметные первыми. */
-    suspend fun show(visible: List<Tile>) {
-        val wanted = visible.filter { it.item.type == ItemType.VIDEO && it.key !in refused }.take(AT_ONCE + 2).filter { it.key in playing || fits(it) }.take(AT_ONCE)
+    /**
+     * @param visible видео на экране, самые заметные первыми.
+     * @param hold новые пока не заводить, а то, что уже играет, не прерывать.
+     */
+    suspend fun show(visible: List<Tile>, hold: Boolean = false) {
+        val wanted = visible.filter { it.item.type == ItemType.VIDEO && it.key !in refused }.take(AT_ONCE + 2).filter { it.key in playing || !hold && fits(it) }.take(AT_ONCE)
         val keys = wanted.map { it.key }.toSet()
         playing.keys.filter { it !in keys }.forEach(::close)
         for (tile in wanted) if (tile.key !in playing) try {
