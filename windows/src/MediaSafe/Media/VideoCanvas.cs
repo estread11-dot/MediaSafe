@@ -77,7 +77,6 @@ internal sealed unsafe partial class VideoCanvas : IDisposable
     public void Dispose()
     {
         Surface.Dispose();
-        Playback.Release(Surface);
         foreach (var item in new[] { staging, target, context, device })
             if (item != 0) Marshal.Release(item);
     }

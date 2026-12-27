@@ -1,7 +1,6 @@
 using MediaSafe.Storage;
 using Windows.Media.Core;
 using Windows.Media.Playback;
-using WinRT;
 
 namespace MediaSafe.Media;
 
@@ -215,7 +214,7 @@ public sealed class Playback : IDisposable
             {
                 if (canvas is null || canvas.Width != width || canvas.Height != height)
                 {
-                    canvas?.Dispose();
+                    DropCanvas();
                     canvas = new VideoCanvas(width, height);
                 }
                 player.CopyFrameToVideoSurface(canvas.Surface);
@@ -226,11 +225,18 @@ public sealed class Playback : IDisposable
             {
                 // Видеокарту переключили или она отвалилась. Следующий кадр ляжет на новую поверхность.
                 ErrorLog.Write("Кадр", e);
-                canvas?.Dispose();
-                canvas = null;
+                DropCanvas();
                 return false;
             }
         }
+    }
+
+    private void DropCanvas()
+    {
+        if (canvas is null) return;
+        canvas.Dispose();
+        canvas = null;
+        Sweep();
     }
 
     public void Dispose()
@@ -239,7 +245,7 @@ public sealed class Playback : IDisposable
         {
             if (closed) return;
             closed = true;
-            canvas?.Dispose();
+            DropCanvas();
         }
         // Плеер помнит, кого звать, а мы помним его. Пока не отписаться, эту пару не уберёт никто: ни потоки, ни
         // память видеокарты не освободятся, и после сотен видео их не останется.
@@ -254,12 +260,8 @@ public sealed class Playback : IDisposable
         player.Source = null;
         player.Dispose();
         source?.Dispose();
-        foreach (var item in new object?[] { source, session, player }) Release(item);
         Sweep();
     }
-
-    /// <summary>Отдаёт объект Windows насовсем. После этого обращаться к нему нельзя.</summary>
-    internal static void Release(object? item) => (item as IWinRTObject)?.NativeObject.Dispose();
 
     /// <summary>
     /// Последние ссылки на закрытый плеер отпускает только сборщик мусора. Он видит пустяковый объект и не торопится, а за

@@ -162,7 +162,7 @@ internal sealed unsafe partial class MediaReader : IDisposable
             // Сначала уменьшаем кадр таким, каким он снят, потом ставим его правильно.
             var isOnSide = Turn is 90 or 270;
             var (columns, rows) = isOnSide ? (height, width) : (width, height);
-            var area = AreaOf(type) ?? new Area(0, 0, wide, tall);
+            var area = AreaOf(type) is { } seen && seen.X + (long)seen.Width <= wide && seen.Y + (long)seen.Height <= tall ? seen : new Area(0, 0, wide, tall);
             var colors = new Colors(Number(type, Matrix, 0), Number(type, Range, 0), Number(type, Transfer, 0), area.Height);
             var pixels = new byte[width * height * 4];
             for (var row = 0; row < rows; row++)
@@ -211,8 +211,10 @@ internal sealed unsafe partial class MediaReader : IDisposable
         {
             // Кадр занимает столько строк по высоте: одна часть — яркость и ещё половина — цвет.
             var row = stride > 0 ? stride : format == Yuy2 ? length / height : length / (height + (height + 1) / 2);
-            var least = format switch { Nv12 => width, P010 or Yuy2 => width * 2, _ => int.MaxValue };
-            if (row < least || length < (format == Yuy2 ? (long)row * height : (long)row * (height + height / 2))) return null;
+            var pair = (width + 1) / 2 * 2;
+            var least = format switch { Nv12 => pair, P010 or Yuy2 => pair * 2, _ => int.MaxValue };
+            // Читать за концом кадра нельзя, что бы ни было написано в самом файле.
+            if (row < least || length < (long)row * (format == Yuy2 ? height : height + (height + 1) / 2)) return null;
             return new Layout((nint)data, format == Yuy2 ? (nint)data : (nint)(data + (long)row * height), row, format == P010, format == Yuy2);
         }
 
