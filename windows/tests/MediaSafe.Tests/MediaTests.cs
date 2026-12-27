@@ -112,6 +112,31 @@ public sealed class MediaTests
         }
     }
 
+    /// <summary>Закрытый плеер Windows и программа не держат друг друга: иначе каждое видео навсегда занимало бы память видеокарты.</summary>
+    [Fact]
+    public async Task A_closed_player_does_not_stay_in_memory()
+    {
+        var closed = await PlayAndClose();
+        for (var i = 0; i < 40 && closed.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Task.Delay(50);
+        }
+        Assert.False(closed.IsAlive, "закрытый плеер остался в памяти");
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static async Task<WeakReference> PlayAndClose()
+        {
+            var player = new Playback(File.OpenRead(Sample("video.mp4")), "video/mp4");
+            var patience = new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token;
+            await player.Opened(patience);
+            Assert.NotNull(await player.Snapshot(TimeSpan.FromSeconds(1), 160, 90, patience));
+            player.Dispose();
+            return new WeakReference(player);
+        }
+    }
+
     /// <summary>Зашифрованное видео из памяти: открылось, перемоталось, а испорченный кусок до плеера не дошёл.</summary>
     [Fact]
     public async Task A_sealed_video_plays_seeks_and_stops_at_a_spoiled_segment()
