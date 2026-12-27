@@ -306,8 +306,8 @@ public sealed class ReserveTests : LabTests
         var second = await Second(device, chat, 2);
         var reserve = ReserveOf(device, chat);
         // Второе устройство скопировало то же самое ещё раз, и в ту же минуту материал удаляют.
-        await second.Engine.Depot.Copy(chat.ChatId, [.. chat.Messages.Select(message => message.Id)], reserve.ChatId, CancellationToken.None);
-        Assert.Equal(2 * chat.Messages.Count, reserve.Messages.Count);
+        var copied = await second.Engine.Depot.Copy(chat.ChatId, [.. chat.Messages.Select(message => message.Id)], reserve.ChatId, CancellationToken.None);
+        Assert.Equal(chat.Messages.Count, copied.Files.Count);
         await device.Engine.Erase(chat.ChatId, device.Item(chat, "Лиса.jpg")!);
         await Until(() => Names(chat).SequenceEqual(Names(reserve)), "вторых копий нет");
         await Task.Delay(1500);

@@ -261,7 +261,7 @@ fun StatusStrip(model: AppModel) {
     // Записанное видео не переехало в архив: не хватило места.
     val stuck = recordings > 0 && encrypting == 0
     val (title, text, share) = when {
-        gone != null -> Triple("Группу «${gone.title}» удалили!", "Материалы целы: они лежат в запасной группе", 0f)
+        gone != null -> Triple("Группу «${gone.title}» удалили!", engine.notCopied(gone.chatId).let { if (it.isEmpty()) "Материалы целы: они лежат в запасной группе" else "Почти всё цело в запасной группе, не хватает: ${it.size}" }, 0f)
         fading != null -> Triple("Архив сотрётся сам!", "Выключите в Telegram автоудаление в группе «${fading.title}»: сообщения исчезнут ${Words.after(places[fading.chatId]?.autoDelete ?: 0)}.", 0f)
         doing?.waiting == true -> Triple("Жду места в памяти телефона", "Освободится, когда уйдёт зашифрованное. Осталось: ${Words.files(doing.total - doing.number + 1)}", 0f)
         stuck -> Triple("Не поместилось в архив: $recordings видео", "Оно не пропало. Освободите место в телефоне", 0f)

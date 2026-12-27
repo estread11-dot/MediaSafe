@@ -29,6 +29,6 @@ public static class Places
         return CloudOf(full) is { Length: > 0 } cloud ? $"Эта папка попадает в облако ({cloud}), и файлы ушли бы туда незашифрованными. Выберите другую." : null;
     }
 
-    private static bool IsInside(string folder, string place) =>
+    public static bool IsInside(string folder, string place) =>
         (Path.TrimEndingDirectorySeparator(folder) + "\\").StartsWith(Path.TrimEndingDirectorySeparator(place) + "\\", StringComparison.OrdinalIgnoreCase);
 }

@@ -250,6 +250,14 @@ public sealed class Engine
         if (Catalog.Find(chatId) is { Reserve.Card: var card, ReserveId: not 0 }) Packer.Send(chatId, card with { Gone = true }, []);
     }
 
+    /// <summary>Материалы, которых в запасной группе ещё нет: вместе с основной они пропали бы.</summary>
+    public IReadOnlyList<ItemCard> NotCopied(long chatId)
+    {
+        if (Catalog.Find(chatId) is not { ReserveId: not 0 } archive) return [];
+        var queued = Outbox.Items.Where(shipment => shipment.ChatId == chatId).SelectMany(shipment => shipment.Files).Select(file => file.Name).ToHashSet();
+        return [.. archive.Items.Values.Select(held => held.Card).Where(card => Enumerable.Range(0, card.Parts).Select(part => DocName.Data(card.Id, part).ToString()).Any(name => !archive.Copies.ContainsKey(name) && !queued.Contains(name)))];
+    }
+
     /// <summary>
     /// Группу удалили целиком. Архив переезжает в запасную: она становится основной, а для неё заводится новая
     /// запасная. Ничего не скачивается и не загружается.
@@ -260,6 +268,7 @@ public sealed class Engine
         if (Catalog.Find(chatId) is not { ReserveId: not 0 and var reserve }) return;
         if (!await Reserve.Look(chatId).ConfigureAwait(false) || Catalog.Find(chatId) is not { } archive) throw new TdError(400, "Chat not found");
         await Chats.Promote(reserve, archive.Title).ConfigureAwait(false);
+        Importer.Move(chatId, reserve);
         Outbox.Move(chatId, reserve);
         // Прежняя группа не принимала файлы, и отправка сделала перерыв. В новую можно сразу.
         Uploader.Retry();
@@ -336,6 +345,7 @@ public sealed class Engine
         // Пока удаляли, могло уйти что-то ещё. То, что уходит прямо сейчас, остановит сама отправка.
         // Исходный файл из папки помечаем раньше, чем он пропадёт из очереди: иначе папка приняла бы его за новый.
         foreach (var source in waiting.Select(shipment => shipment.Source).OfType<SourceFile>()) Folders.Discard(source);
+        Folders.Discard(item.Id);
         var left = waiting.Select(shipment => Outbox.Remove(shipment.Id)).OfType<Shipment>().ToList();
         var arrived = Catalog.Find(chatId)?.Files ?? archive.Files;
         var late = MessagesOf(left).Concat(names.Where(arrived.ContainsKey).Select(name => arrived[name])).Except(messages).ToList();

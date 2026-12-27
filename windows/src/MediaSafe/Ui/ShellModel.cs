@@ -705,7 +705,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         if (chosen.Count == 0) return;
         ask(new QuestionModel(chosen.Count == 1 ? $"Удалить «{chosen[0].Name}» из Telegram?" : $"Удалить {Words.Items(chosen.Count)} из Telegram?",
-            "Зашифрованные файлы исчезнут из группы и со всех ваших устройств. Вернуть их будет нельзя.", "Удалить", async () =>
+            "Зашифрованные файлы исчезнут из группы и со всех ваших устройств. Вернуть их будет нельзя." + (chosen.Any(item => engine.Folders.Holds(item.Id)) ? " Исходный файл из папки на компьютере уйдёт в Корзину." : ""), "Удалить", async () =>
             {
                 foreach (var item in chosen) await engine.Erase(item.ChatId, item.Card);
                 ClearPicked();
@@ -775,8 +775,10 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     private void Rescue(long chatId)
     {
         if (engine.Catalog.Find(chatId) is not { } archive) return;
+        var late = engine.NotCopied(chatId);
         ask(new QuestionModel($"Восстановить «{archive.Title}»?",
-            "Основной станет запасная группа: в ней есть все ваши материалы. А для неё программа заведёт новую запасную. Ничего скачивать и загружать заново не придётся.", "Восстановить", async () =>
+            (late.Count == 0 ? "Основной станет запасная группа: в ней есть все ваши материалы." : $"Основной станет запасная группа. Не успели скопироваться, и восстановить их не получится: {string.Join(", ", late.Take(3).Select(item => $"«{item.Name}»"))}{(late.Count > 3 ? $" и ещё {late.Count - 3}" : "")}.")
+            + " А для неё программа заведёт новую запасную. Ничего скачивать и загружать заново не придётся.", "Восстановить", async () =>
             {
                 await engine.Rescue(chatId);
                 Refresh();

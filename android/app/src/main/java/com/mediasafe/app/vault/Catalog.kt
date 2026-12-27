@@ -255,8 +255,7 @@ private object CatalogJson {
         Archive(
             chatId = number("chat"), title = archive.getValue("title").jsonPrimitive.content, isChannel = flag("channel"), face = text("face"), faceKey = text("faceKey"), newest = number("newest"), isComplete = flag("complete"),
             files = archive.getValue("files").jsonObject.mapValues { (it.value as JsonPrimitive).long },
-            copies = archive["copies"]?.jsonObject.orEmpty().mapValues { (it.value as JsonPrimitive).long },
         ).with(archive.getValue("cards").jsonObject.mapNotNull { (file, card) -> CardJson.read(card as JsonObject)?.let { it to file } })
-            .let { read -> read.copy(old = read.old + archive.getValue("old").jsonObject.mapValues { it.value.jsonPrimitive.content }) }
+            .let { read -> read.copy(copies = archive["copies"]?.jsonObject.orEmpty().mapValues { (it.value as JsonPrimitive).long }, old = read.old + archive.getValue("old").jsonObject.mapValues { it.value.jsonPrimitive.content }) }
     }
 }

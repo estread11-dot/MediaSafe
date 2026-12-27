@@ -126,7 +126,7 @@ class Engine(
         uploader.onPosted { chat, file ->
             synchronizer.note(chat, listOf(file))
             twins.note(file)
-            reserve.note(file)
+            reserve.note(chat, file)
         }
         synchronizer.originalsGone = ::dropEdits
         synchronizer.returned = { chat, messages ->
@@ -261,6 +261,13 @@ class Engine(
         if (archive.reserveId != 0L) packer.send(chatId, archive.reserve!!.card.copy(gone = true))
     }
 
+    /** Материалы, которых в запасной группе ещё нет: вместе с основной они пропали бы. */
+    fun notCopied(chatId: Long): List<ItemCard> {
+        val archive = catalog.find(chatId)?.takeIf { it.reserveId != 0L } ?: return emptyList()
+        val queued = outbox.items.filter { it.chatId == chatId }.flatMapTo(HashSet()) { shipment -> shipment.files.map { it.name } }
+        return archive.items.values.map { it.card }.filter { card -> (0 until card.parts).map { DocName.data(card.id, it).toString() }.any { it !in archive.copies && it !in queued } }
+    }
+
     /**
      * Группу удалили целиком. Архив переезжает в запасную: она становится основной, а для неё заводится новая
      * запасная. Ничего не скачивается и не загружается.
@@ -274,6 +281,7 @@ class Engine(
         val archive = catalog.find(chatId)
         if (!isThere || archive == null) throw TdError(400, "Chat not found")
         chats.promote(spare, archive.title)
+        importer.move(chatId, spare)
         outbox.move(chatId, spare)
         // Прежняя группа не принимала файлы, и отправка сделала перерыв. В новую можно сразу.
         uploader.retry()
@@ -294,6 +302,8 @@ class Engine(
             archive.copy(
                 // У запасной группы логотипа нет, поэтому остаётся прежний, пока ей не поставят свой.
                 chatId = spare, faceKey = "", files = archive.copies, copies = emptyMap(), reserve = null, newest = 0, isComplete = false,
+                // Прежние карточки прочитаются снова: среди них могут быть те, что теперь действуют.
+                old = emptyMap(),
                 items = archive.items.filterValues { isKept(it.file) }, categories = archive.categories.filterValues { isKept(it.file) },
             ),
         )
@@ -331,6 +341,12 @@ class Engine(
             messages += synchronizer.doublesOf(chatId, names)
             if (messages.isNotEmpty()) depot.delete(chatId, messages)
             // С этой минуты всё, что ещё придёт в группу от этого материала, стирается само.
+            synchronizer.bury(item.id, names)
+        }
+        // Пока удаляли, с другого устройства могла прийти правка. Её карточка тоже не нужна.
+        catalog.find(chatId)?.let { fresh ->
+            names += fresh.old.filterValues { it == item.id }.keys
+            fresh.items[item.id]?.let { names += it.file }
             synchronizer.bury(item.id, names)
         }
         // Пока удаляли, могло уйти что-то ещё. То, что уходит прямо сейчас, остановит сама отправка.

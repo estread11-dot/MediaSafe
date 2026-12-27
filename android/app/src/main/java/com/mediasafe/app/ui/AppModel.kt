@@ -461,12 +461,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     )
 
     /** Группу удалили в самом Telegram. Архив переезжает в запасную. */
-    fun askToRescue(chatId: Long, title: String) = ask(
-        Dialog.Question("Восстановить «$title»?", "Группы больше нет, но в запасной лежит копия каждого файла. Она станет основной, а для неё заведётся новая запасная. Ничего скачивать не придётся.", "Восстановить") {
+    fun askToRescue(chatId: Long, title: String) {
+        val late = engine.notCopied(chatId)
+        val state = if (late.isEmpty()) "Группы больше нет, но в запасной лежит копия каждого файла."
+        else "Группы больше нет. Не успели скопироваться, и восстановить их не получится: ${late.take(3).joinToString { "«${it.name}»" }}${if (late.size > 3) " и ещё ${late.size - 3}" else ""}."
+        ask(Dialog.Question("Восстановить «$title»?", "$state Запасная станет основной, а для неё заведётся новая запасная. Ничего скачивать не придётся.", "Восстановить") {
             val home = withContext(Dispatchers.IO) { engine.rescue(chatId) }
             screens.replaceAll { if (it is Screen.Shelf && it.chatId == chatId) it.copy(chatId = home) else it }
-        },
-    )
+        })
+    }
 
     fun askToRemoveGroup(chatId: Long, title: String) = ask(
         Dialog.Question("Убрать «$title» из приложения?", "В Telegram ничего не удалится. Когда добавите эту группу снова, каталог восстановится сам.", "Убрать") {

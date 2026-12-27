@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.DiscardingTrackOutput
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
 import androidx.media3.extractor.ExtractorOutput
@@ -102,7 +103,17 @@ class Music(private val app: App) {
         app.startService(Intent(app, MusicService::class.java))
         player.prepare()
         player.play()
+        forgetLater()
         show()
+    }
+
+    /** Ключ не должен лежать в памяти, если про музыку забыли: выключили её или она так и не заиграла. */
+    private fun forgetLater() {
+        stopping?.cancel()
+        stopping = scope.launch {
+            delay(FORGET_AFTER)
+            stop()
+        }
     }
 
     private fun source(song: Song, number: Int, total: Int, pass: Originals.Pass): MediaSource {
@@ -120,14 +131,7 @@ class Music(private val app: App) {
             if (state == Player.STATE_ENDED) stop()
         }
 
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            stopping?.cancel()
-            // Ключ не должен лежать в памяти, если про музыку забыли.
-            stopping = if (isPlaying) null else scope.launch {
-                delay(FORGET_AFTER)
-                stop()
-            }
-        }
+        override fun onIsPlayingChanged(isPlaying: Boolean) = if (isPlaying) stopping?.cancel().let { } else forgetLater()
 
         override fun onPlayerError(error: PlaybackException) {
             val playing = now ?: return
@@ -245,7 +249,8 @@ private object Nameless : ExtractorsFactory {
         override fun seek(position: Long, timeUs: Long) = inner.seek(position, timeUs)
         override fun release() = inner.release()
         override fun init(output: ExtractorOutput) = inner.init(object : ExtractorOutput {
-            override fun track(id: Int, type: Int): TrackOutput = Track(output.track(id, type))
+            // У некоторых песен подписи идут отдельной дорожкой.
+            override fun track(id: Int, type: Int): TrackOutput = if (type == C.TRACK_TYPE_METADATA) DiscardingTrackOutput() else Track(output.track(id, type))
             override fun endTracks() = output.endTracks()
             override fun seekMap(seekMap: SeekMap) = output.seekMap(seekMap)
         })

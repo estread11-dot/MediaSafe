@@ -25,7 +25,9 @@ public static class Scanner
     /// <summary>Файлы папки. <paramref name="deep"/> — вместе с вложенными папками.</summary>
     public static IEnumerable<FoundFile> Files(string folder, bool deep)
     {
-        var waiting = new Stack<DirectoryInfo>([new DirectoryInfo(folder)]);
+        // На месте самой папки тоже могла оказаться ссылка.
+        if (new DirectoryInfo(folder) is not { Exists: true } start || IsLink(start)) yield break;
+        var waiting = new Stack<DirectoryInfo>([start]);
         while (waiting.TryPop(out var current))
         {
             foreach (var item in Items(current))

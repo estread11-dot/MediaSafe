@@ -86,9 +86,11 @@ class Outbox(private val folder: File, private val cipher: DeviceCipher) {
     /**
      * Принимает собранную отправку вместе с её папкой. Папка переезжает в очередь целиком, одним движением:
      * оборваться посередине это не может.
+     * @return группа, в которую она пойдёт: пока файл шифровался, архив мог переехать.
      */
     @Synchronized
-    fun accept(shipment: Shipment, place: File = File(folder, shipment.id + UNFINISHED)) {
+    fun accept(sealed: Shipment, place: File = File(folder, sealed.id + UNFINISHED)): Long {
+        val shipment = sealed.copy(chatId = homes[sealed.chatId] ?: sealed.chatId)
         folder.mkdirs()
         write(place, shipment)
         if (!place.renameTo(File(folder, shipment.id))) {
@@ -96,6 +98,7 @@ class Outbox(private val folder: File, private val cipher: DeviceCipher) {
             throw IOException("rename failed")
         }
         _state.value += shipment
+        return shipment.chatId
     }
 
     /** Отказаться от несобранной отправки. */
@@ -124,8 +127,12 @@ class Outbox(private val folder: File, private val cipher: DeviceCipher) {
         return last
     }
 
+    /** Куда переехали архивы, пока приложение работает. Файл мог начать шифроваться ещё для прежней группы. */
+    private val homes = HashMap<Long, Long>()
+
     /** Архив переехал в другую группу: всё, что ещё не ушло, пойдёт в неё с самого начала. */
     fun move(from: Long, to: Long) {
+        synchronized(this) { homes[from] = to }
         for (shipment in items.filter { it.chatId == from }) {
             moved.forEach { it(shipment.id) }
             update(shipment.copy(chatId = to, files = shipment.files.map { it.copy(tried = false, messageId = 0) }), from)

@@ -57,6 +57,9 @@ public sealed record FolderOptions
 
     /// <summary>Что делать с исходным файлом, когда он уже в Telegram: в Корзину или стереть совсем.</summary>
     public bool Erase { get; set; }
+
+    /// <summary>Пользователь остановил шифрование: пока он сам не продолжит, новые файлы не берутся.</summary>
+    public bool IsPaused { get; set; }
 }
 
 /// <summary>

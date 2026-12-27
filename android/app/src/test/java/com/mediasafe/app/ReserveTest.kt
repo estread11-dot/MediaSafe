@@ -3,19 +3,28 @@ package com.mediasafe.app
 import com.mediasafe.app.fake.FakeChat
 import com.mediasafe.app.storage.LockState
 import com.mediasafe.app.telegram.Refusal
+import com.mediasafe.app.telegram.TdError
 import com.mediasafe.app.telegram.bool
 import com.mediasafe.app.telegram.long
+import com.mediasafe.app.telegram.type
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.DocName
 import com.mediasafe.app.vault.ItemCard
+import com.mediasafe.app.work.Draft
+import com.mediasafe.app.work.ImportJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Страховка: запасная группа возвращает то, что удалили мимо приложения, и не возвращает удалённое нарочно. */
 class ReserveTest : Lab() {
@@ -239,6 +248,125 @@ class ReserveTest : Lab() {
         val second = insuredSecond(device, reserve, 2)
         assertEquals("у реки", second.item(reserve, "Лиса.jpg")!!.comment)
         assertEquals("Лисы", second.archive(reserve).liveCategories.single().name)
+    }
+
+    @Test
+    fun `несколько застрахованных групп не мешают друг другу`() = runBlocking {
+        val (device, chat) = insured("Лиса.jpg")
+        val other = cloud.addChat("Второй архив")
+        device.connect(other)
+        packed(device, other, "Кот.jpg")
+        sent(device)
+        until("вторая группа просмотрена") { device.archive(other).isComplete }
+        device.engine.insure(other.chatId)
+        for ((group, name) in listOf(chat to "Пёс.jpg", other to "Котёнок.jpg", chat to "Волк.jpg", other to "Рысь.jpg")) packed(device, group, name)
+        same(device, chat)
+        same(device, other)
+        // И удалённое возвращается в обе.
+        val before = names(chat) to names(other)
+        for (group in listOf(chat, other)) device.td.deleteByHand(group, group.messages.map { it.id })
+        until("вернулось в обе группы") { names(chat) == before.first && names(other) == before.second }
+        same(device, chat)
+        same(device, other)
+    }
+
+    @Test
+    fun `правка с другого устройства не спорит с удалением`() = runBlocking {
+        val (device, chat) = insured("Лиса.jpg", "Прыжок.mp4")
+        val second = insuredSecond(device, chat, 2)
+        val reserve = reserveOf(device, chat)
+        val fox = device.item(chat, "Лиса.jpg")!!
+        var edited = false
+        device.td.override = { request ->
+            if (request.type == "deleteMessages" && request.long("chat_id") == chat.chatId && !edited) {
+                // Удаление уже началось, а второе устройство успело исправить тот же материал и скопировать карточку в запасную группу.
+                edited = true
+                val count = reserve.messages.size
+                runBlocking {
+                    second.engine.edit(chat.chatId, fox.id) { it.copy(comment = "у реки") }
+                    until("правка скопирована", 10) { reserve.messages.size > count }
+                }
+            }
+            null
+        }
+        device.engine.erase(chat.chatId, fox)
+        for (known in listOf(device, second)) until("удалено на обоих устройствах") { known.archive(chat).items.size == 1 }
+        until("и в обеих группах") { names(chat) == names(reserve) }
+        // Раньше карточка возвращалась и снова стиралась без конца.
+        fun copied() = listOf(device, second).sumOf { it.td.requestsOf("forwardMessages").size }
+        val count = copied()
+        delay(2500)
+        assertEquals(count, copied())
+        assertEquals(3, chat.messages.size)
+        same(device, chat)
+    }
+
+    @Test
+    fun `вторые копии в запасной группе не остаются`() = runBlocking {
+        val (device, chat) = insured("Лиса.jpg", "Прыжок.mp4")
+        val second = insuredSecond(device, chat, 2)
+        val reserve = reserveOf(device, chat)
+        // Второе устройство скопировало то же самое ещё раз, и в ту же минуту материал удаляют.
+        assertEquals(chat.messages.size, second.engine.depot.copy(chat.chatId, chat.messages.map { it.id }, reserve.chatId).files.size)
+        device.engine.erase(chat.chatId, device.item(chat, "Лиса.jpg")!!)
+        until("вторых копий нет") { names(chat) == names(reserve) }
+        delay(1500)
+        assertEquals(listOf("Прыжок.mp4"), device.archive(chat).items.values.map { it.card.name })
+        same(device, chat)
+    }
+
+    @Test
+    fun `удаление не ждёт, пока скопируется весь архив`() = runBlocking {
+        val (device, chat) = newArchive()
+        for (i in 0 until 110) packed(device, chat, "Снимок $i.jpg", 1000)
+        sent(device)
+        until("группа просмотрена") { device.archive(chat).let { it.isComplete && it.files.size == 220 } }
+        val portions = AtomicInteger()
+        val erased = CountDownLatch(1)
+        device.td.override = { request ->
+            // Вторая порция уходит, только когда удаление закончилось. Если оно ждёт конца копирования, этого не случится.
+            if (request.type == "forwardMessages" && portions.incrementAndGet() == 2) erased.await(10, TimeUnit.SECONDS)
+            null
+        }
+        device.engine.insure(chat.chatId)
+        until("копирование началось") { portions.get() > 0 }
+        withTimeout(8000) { device.engine.erase(chat.chatId, device.item(chat, "Снимок 7.jpg")!!) }
+        erased.countDown()
+        same(device, chat)
+        assertEquals(109, device.archive(chat).items.size)
+    }
+
+    @Test
+    fun `если архив тем временем заперли, не удаляется ничего`() = runBlocking {
+        val (device, chat) = insured("Лиса.jpg")
+        val count = chat.messages.size
+        device.engine.lock.lock()
+        until("каталог забыт") { device.engine.catalog.state.value == null }
+        var isErased = false
+        try {
+            device.engine.reserve.forget(chat.chatId, chat.messages.map { it.name }.toSet()) { isErased = true }
+            fail("Удалять при запертом архиве нельзя")
+        } catch (_: TdError) {
+        }
+        assertEquals(false to count, isErased to chat.messages.size)
+        assertTrue(device.engine.lock.unlock(Device.PASSWORD))
+        until("материал на месте") { device.engine.catalog.find(chat.chatId)?.items?.size == 1 }
+        same(device, chat)
+    }
+
+    @Test
+    fun `то, что ещё шифруется, уходит в восстановленную группу`() = runBlocking {
+        val (device, chat) = insured("Первая.jpg")
+        device.td.deleteByHand(chat)
+        until("группы нет") { device.engine.places.value.let { chat.chatId in it && it[chat.chatId] == null } }
+        // Один файл шифруется прямо сейчас, остальные ждут очереди, и тут архив восстанавливают.
+        device.engine.importer.add((0 until 5).map { ImportJob(chat.chatId, BytesSource("Снимок $it.jpg", content("Снимок $it.jpg", 3_000_000)), Draft("Снимок $it.jpg")) })
+        val number = device.engine.rescue(chat.chatId)
+        val home = cloud.chats.single { it.chatId == number }
+        until("зашифровано") { device.engine.importer.view.value == null }
+        sent(device)
+        until("все материалы в новой группе") { device.archive(home).items.size == 6 }
+        same(device, home)
     }
 
     @Test

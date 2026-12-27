@@ -120,6 +120,25 @@ class Importer(
         return true
     }
 
+    /** Архив переехал в другую группу: всё, до чего ещё не дошла очередь, пойдёт в неё. */
+    fun move(from: Long, to: Long) {
+        fun moved(job: ImportJob) = if (job.chatId == from) ImportJob(to, job.source, job.draft, job.place, job.leftover) else job
+        synchronized(this) {
+            val left = queue.map(::moved)
+            queue.clear()
+            queue += left
+            // То, что шифруется прямо сейчас, перенаправит очередь отправки.
+            current = current?.let(::moved)
+            summary = ImportSummary(summary.added, summary.known.map { moved(it.first) to it.second }, summary.failed.map { moved(it.first) to it.second })
+        }
+        val key = lock.lease() ?: return
+        try {
+            remember(key)
+        } finally {
+            key.erase()
+        }
+    }
+
     /** Доделывает то, что не успело прежнее приложение: Android закрыл его или телефон перезагрузился. */
     fun resume() {
         // О своих делах приложение помнит само.

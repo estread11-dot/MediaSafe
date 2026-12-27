@@ -89,6 +89,147 @@ public sealed class FoldersTests : LabTests
     }
 
     [Fact]
+    public async Task While_telegram_deletes_messages_by_itself_the_files_stay()
+    {
+        var (device, chat) = await WithFolders();
+        void Fade(int seconds)
+        {
+            chat.AutoDelete = seconds;
+            device.Td.Update(Telegram.Td.Make("updateChatMessageAutoDeleteTime", ("chat_id", chat.ChatId), ("message_auto_delete_time", seconds)));
+        }
+        Fade(86400);
+        await Until(() => device.Engine.TryPlace(chat.ChatId, out var info) && info is { AutoDelete: > 0 }, "автоудаление замечено");
+        var fox = Put(At(), "Лиса.jpg");
+        await Task.Delay(1500);
+        Assert.True(File.Exists(fox));
+        Assert.Empty(chat.Messages);
+        Fade(0);
+        await Gone(fox);
+    }
+
+    [Fact]
+    public async Task After_the_folders_are_turned_off_the_files_are_not_touched()
+    {
+        var (device, chat) = await WithFolders();
+        // Файл уже зашифрован и ждёт отправки, и тут папки отключают.
+        Cloud.BytesPerSecond = 40_000;
+        var fox = Put(At(), "Лиса.jpg");
+        await Until(() => !device.Engine.Outbox.Items.IsEmpty, "зашифрован");
+        device.Engine.Options.Update(options => options with { Folders = null });
+        await Until(() => device.Engine.Outbox.Items.IsEmpty, "отправлен");
+        await Task.Delay(700);
+        Assert.True(File.Exists(fox));
+        Assert.Empty(erased);
+        // Включили снова: материал в архиве уже есть, поэтому файл просто убирается.
+        device.Engine.Options.Update(options => options with { Folders = new FolderOptions { Root = Root } });
+        await Gone(fox);
+        Assert.Equal(2, chat.Messages.Count);
+    }
+
+    [Fact]
+    public async Task In_another_place_a_folder_with_the_same_name_is_somebody_elses()
+    {
+        var (device, chat) = await WithFolders();
+        var other = Path.Combine(Home, "Другой диск");
+        var copy = Path.Combine(Directory.CreateDirectory(Path.Combine(other, "Мой архив")).FullName, "Копия.jpg");
+        File.WriteAllBytes(copy, Content("Копия.jpg", 5000));
+        device.Engine.Options.Update(options => options with { Folders = options.Folders! with { Root = other } });
+        await Until(() => Directory.Exists(Path.Combine(other, "Мой архив (2)")), "своя папка рядом");
+        await Gone(Put(Path.Combine(other, "Мой архив (2)"), "Лиса.jpg"));
+        Assert.True(File.Exists(copy));
+        Assert.Equal(["Лиса.jpg"], device.Archive(chat).Items.Values.Select(held => held.Card.Name));
+    }
+
+    [Fact]
+    public async Task A_link_in_place_of_a_folder_is_not_followed()
+    {
+        var (device, chat) = await WithFolders();
+        device.Engine.AddCategory(chat.ChatId, "Лисы");
+        await Until(() => Directory.Exists(At("Лисы")), "папка категории");
+        var foreign = Path.Combine(Directory.CreateDirectory(Path.Combine(Home, "Чужое")).FullName, "Важное.txt");
+        File.WriteAllText(foreign, "не трогать");
+        // Пока папки отключены, программа не заведёт пропавшую снова.
+        var settings = device.Engine.Options.Current.Folders;
+        device.Engine.Options.Update(options => options with { Folders = null });
+        await Task.Delay(300);
+        Directory.Delete(At("Лисы"));
+        // Такую ссылку на папку может сделать кто угодно, прав администратора для неё не нужно.
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{At("Лисы")}\" \"{Path.Combine(Home, "Чужое")}\"") { CreateNoWindow = true })!.WaitForExit();
+        Assert.True(File.Exists(Path.Combine(At("Лисы"), "Важное.txt")));
+        device.Engine.Options.Update(options => options with { Folders = settings });
+        await Gone(Put(At(), "Лиса.jpg"));
+        Assert.True(File.Exists(foreign));
+        Assert.Single(device.Archive(chat).Items);
+        Directory.Delete(At("Лисы"));
+    }
+
+    [Theory]
+    [InlineData(EraseResult.Refused)]
+    [InlineData(EraseResult.NoBin)]
+    public async Task What_is_deleted_does_not_come_back_from_the_folder_even_after_a_restart(EraseResult obstacle)
+    {
+        var (device, chat) = await WithFolders();
+        // Файл открыт в плеере, или Корзины на этом диске нет: убрать его не выходит.
+        device.Engine.Folders.Eraser = (_, _, _) => obstacle;
+        var fox = Put(At(), "Лиса.jpg");
+        await Until(() => device.Item(chat, "Лиса.jpg") is not null && device.Engine.Outbox.Items.IsEmpty, "отправлен");
+        await Task.Delay(700);
+        await device.Engine.Erase(chat.ChatId, device.Item(chat, "Лиса.jpg")!);
+        await Task.Delay(700);
+        await device.Crash();
+        await device.Start();
+        device.Engine.Folders.Eraser = (_, _, _) => obstacle;
+        Assert.True(device.Engine.Keys.Unlock(Device.Password));
+        await Until(() => device.Engine.Catalog.Find(chat.ChatId) is { IsComplete: true }, "архив открыт");
+        await Task.Delay(1500);
+        Assert.Empty(device.Archive(chat).Items);
+        Assert.Empty(chat.Messages);
+        Assert.True(File.Exists(fox));
+        if (obstacle != EraseResult.Refused) return;
+        // Плеер закрыли: теперь файл убирается.
+        Watch(device);
+        await Gone(fox);
+        Assert.Equal([("Лиса.jpg", true)], erased);
+    }
+
+    [Fact]
+    public async Task Where_there_is_no_bin_files_stay_until_the_user_decides()
+    {
+        var (device, chat) = await WithFolders();
+        var real = device.Engine.Folders.Eraser;
+        device.Engine.Folders.Eraser = (path, stamp, toBin) => toBin ? EraseResult.NoBin : real(path, stamp, toBin);
+        var fox = Put(At(), "Лиса.jpg");
+        await Until(() => device.Engine.Folders.Stuck == 1, "убрать некуда");
+        await Task.Delay(700);
+        Assert.Equal(2, chat.Messages.Count);
+        device.Engine.Options.Update(options => options with { Folders = options.Folders! with { Erase = true } });
+        await Gone(fox);
+        Assert.Equal([("Лиса.jpg", false)], erased);
+        Assert.Equal(2, chat.Messages.Count);
+    }
+
+    [Fact]
+    public async Task Files_still_being_encrypted_go_to_the_restored_group()
+    {
+        var (device, chat) = await NewArchive();
+        await Pack(device, chat, Source("Первая.jpg"));
+        await Sent(device);
+        await Until(() => device.Archive(chat).IsComplete, "группа просмотрена");
+        await device.Engine.Insure(chat.ChatId);
+        await Until(() => device.Engine.Reserve.ViewOf(chat.ChatId) is { Left: 0 } && device.Archive(chat).Copies.Count == chat.Messages.Count, "застрахована");
+        device.Td.DeleteByHand(chat);
+        await Until(() => device.Engine.TryPlace(chat.ChatId, out var info) && info is null, "группы нет");
+        // Один файл шифруется прямо сейчас, остальные ждут очереди, и тут архив восстанавливают.
+        var files = Enumerable.Range(0, 5).Select(i => Source($"Снимок {i}.jpg", 3_000_000)).ToList();
+        device.Engine.Importer.Add([.. files.Select(path => new Work.ImportJob(chat.ChatId, path, new Work.Draft(Path.GetFileName(path), "", "")))]);
+        await device.Engine.Rescue(chat.ChatId);
+        var home = Cloud.Chats.Single(known => known.Title == "Мой архив" && known != chat);
+        await Until(() => !device.Engine.Importer.IsBusy, "зашифровано");
+        await Sent(device);
+        await Until(() => device.Archive(home).Items.Count == 6, "все материалы в новой группе");
+    }
+
+    [Fact]
     public async Task Whoever_trusts_the_program_can_skip_the_bin()
     {
         var (device, chat) = await WithFolders(erase: true);

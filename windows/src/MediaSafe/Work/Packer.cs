@@ -105,9 +105,9 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
                 };
                 stop.ThrowIfCancellationRequested();
                 files.Add(Seal(place, card, item, facts.Thumb, key));
-                outbox.Accept(new Shipment { Id = card.Id, ChatId = chatId, About = id, Created = now, Files = files.ToImmutable(), Source = expected is { } stamp ? new SourceFile(path, stamp) : null });
+                var home = outbox.Accept(new Shipment { Id = card.Id, ChatId = chatId, About = id, Created = now, Files = files.ToImmutable(), Source = expected is { } stamp ? new SourceFile(path, stamp) : null });
                 prints.Add(chatId, item);
-                catalog.Change(chatId, archive => archive.With(item, card.ToString()));
+                catalog.Change(home, archive => archive.With(item, card.ToString()));
                 return new PackResult.Packed(item);
             }
             finally
@@ -187,8 +187,8 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
         // Каталог мог забыть карточку, а в группе лежит её прежняя правка: новая всё равно должна быть старше.
         card = card with { Rev = Math.Max(rev + 1, card.Rev), At = now };
         var file = Seal(place, name, card, thumb, key);
-        outbox.Accept(new Shipment { Id = name.Id, ChatId = chatId, About = card.Id, Created = now, Files = [file] });
-        catalog.Change(chatId, archive => archive.With(card, name.ToString()));
+        var home = outbox.Accept(new Shipment { Id = name.Id, ChatId = chatId, About = card.Id, Created = now, Files = [file] });
+        catalog.Change(home, archive => archive.With(card, name.ToString()));
     }
 
     /// <summary>Карточка сразу попадает и в кеш: по ней окно покажет миниатюру, не дожидаясь отправки.</summary>

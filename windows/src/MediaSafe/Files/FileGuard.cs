@@ -41,6 +41,9 @@ public enum EraseResult
 
     /// <summary>Файл занят другой программой или Windows не даёт его стереть.</summary>
     Refused,
+
+    /// <summary>Корзины на этом диске нет, или файл в неё не помещается. Он остался на месте.</summary>
+    NoBin,
 }
 
 /// <summary>Стирает файл, который уже лежит в архиве, но только если это тот самый файл и он не изменился.</summary>
@@ -55,21 +58,21 @@ public static class Eraser
 
     private static EraseResult EraseOnce(string path, FileStamp expected, bool toBin)
     {
-        // Пока файл открыт здесь, никто не успеет подменить его между проверкой и удалением.
-        using (var handle = Native.Open(path, Native.Delete | Native.ReadAttributes, Native.ShareRead, Native.OpenReparsePoint))
+        // Пока файл открыт здесь, никто не успеет изменить его между проверкой и удалением. Проводнику, который
+        // переносит в Корзину, надо разрешить его переименовать, но записывать в него нельзя и тогда.
+        using var handle = Native.Open(path, toBin ? Native.ReadAttributes | Native.GenericRead : Native.Delete | Native.ReadAttributes, toBin ? Native.ShareRead | Native.ShareDelete : Native.ShareRead, Native.OpenReparsePoint);
+        if (handle.IsInvalid)
         {
-            if (handle.IsInvalid)
+            return Marshal.GetLastPInvokeError() switch
             {
-                return Marshal.GetLastPInvokeError() switch
-                {
-                    Native.ErrorFileNotFound or Native.ErrorPathNotFound => EraseResult.AlreadyGone,
-                    _ => EraseResult.Refused,
-                };
-            }
-            if (Native.Stamp(handle) != expected) return EraseResult.Different;
-            if (!toBin) return Native.MarkDeleted(handle) ? EraseResult.Done : EraseResult.Refused;
+                Native.ErrorFileNotFound or Native.ErrorPathNotFound => EraseResult.AlreadyGone,
+                _ => EraseResult.Refused,
+            };
         }
-        return Native.MoveToBin(path) ? EraseResult.Done : EraseResult.Refused;
+        if (Native.Stamp(handle) != expected) return EraseResult.Different;
+        if (!toBin) return Native.MarkDeleted(handle) ? EraseResult.Done : EraseResult.Refused;
+        var outcome = RecycleBin.Move(path);
+        return outcome.Place is not null ? EraseResult.Done : outcome.IsImpossible ? EraseResult.NoBin : EraseResult.Refused;
     }
 
     /// <summary>Снимает пометку «только чтение»: из-за неё удалить файл может не получиться.</summary>

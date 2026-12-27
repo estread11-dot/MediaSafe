@@ -177,13 +177,13 @@ class Packer(
             ShipmentFile(name, File(place, name).length().also { if (it == 0L) throw IOException("lost") })
         }
         val written = write(place, card, item, sealed.thumb, key)
-        try {
+        val home = try {
             outbox.accept(Shipment(card.id, chatId, now.toEpochMilli(), parts + written, about = item.id), place)
         } catch (e: IOException) {
             File(place, card.toString()).delete()
             throw e
         }
-        catalog.change(chatId) { it.with(item, card.toString()) }
+        catalog.change(home) { it.with(item, card.toString()) }
         return item
     }
 
@@ -219,8 +219,8 @@ class Packer(
                 is ReserveCard -> card.copy(rev = maxOf((known?.reserve?.card?.rev ?: 0) + 1, card.rev), at = now.here())
             }
             val place = outbox.draft(name.id)
-            outbox.accept(Shipment(name.id, chatId, now.toEpochMilli(), listOf(write(place, name, next, thumb, key)), about = next.id))
-            catalog.change(chatId) { it.with(next, name.toString()) }
+            val home = outbox.accept(Shipment(name.id, chatId, now.toEpochMilli(), listOf(write(place, name, next, thumb, key)), about = next.id))
+            catalog.change(home) { it.with(next, name.toString()) }
         } finally {
             key.erase()
         }

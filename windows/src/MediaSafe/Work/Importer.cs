@@ -137,6 +137,23 @@ public sealed class Importer(KeyStore keys, Packer packer, Twins twins, Outbox o
         return true;
     }
 
+    /// <summary>Архив переехал в другую группу: всё, до чего ещё не дошла очередь, пойдёт в неё.</summary>
+    public void Move(long from, long to)
+    {
+        ImportJob Moved(ImportJob job) => job.ChatId == from ? job with { ChatId = to } : job;
+        lock (gate)
+        {
+            var left = queue.ToArray();
+            queue.Clear();
+            foreach (var (job, length) in left) queue.Enqueue((Moved(job), length));
+            // То, что шифруется прямо сейчас, перенаправит очередь отправки.
+            if (current is not null) current = Moved(current);
+            summary = summary with { Known = [.. summary.Known.Select(known => (Moved(known.Job), known.Twin))], Failed = [.. summary.Failed.Select(failed => (Moved(failed.Job), failed.Reason))] };
+        }
+        if (keys.Lease() is not { } key) return;
+        using (key) Remember(key);
+    }
+
     /// <summary>Доделывает то, что не успела прежняя программа: её закрыли или компьютер перезагрузился.</summary>
     public void Resume()
     {

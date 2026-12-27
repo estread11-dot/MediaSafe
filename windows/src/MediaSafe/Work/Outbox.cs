@@ -92,16 +92,23 @@ public sealed class Outbox
     public string Draft(string id) => Directory.CreateDirectory(Path.Combine(folder, id + Unfinished)).FullName;
 
     /// <summary>Принимает собранную отправку. Оборваться посередине это не может.</summary>
-    public void Accept(Shipment shipment)
+    /// <returns>Группа, в которую она пойдёт: пока файл шифровался, архив мог переехать.</returns>
+    public long Accept(Shipment shipment)
     {
         var draft = Path.Combine(folder, shipment.Id + Unfinished);
         Write(draft, shipment);
         Directory.Move(draft, Path.Combine(folder, shipment.Id));
         lock (gate)
         {
+            if (moves.TryGetValue(shipment.ChatId, out var home))
+            {
+                shipment = shipment with { ChatId = home };
+                Write(Path.Combine(folder, shipment.Id), shipment);
+            }
             items = items.Add(shipment);
             version++;
         }
+        return shipment.ChatId;
     }
 
     /// <summary>Отказаться от несобранной отправки.</summary>
@@ -138,10 +145,19 @@ public sealed class Outbox
         return removed;
     }
 
+    /// <summary>Куда переехали архивы, пока программа работает. Файл мог начать шифроваться ещё для прежней группы.</summary>
+    private readonly Dictionary<long, long> moves = [];
+
     /// <summary>Архив переехал в другую группу: всё, что ещё не ушло, пойдёт в неё с самого начала.</summary>
     public void Move(long from, long to)
     {
-        foreach (var shipment in Items.Where(shipment => shipment.ChatId == from))
+        ImmutableArray<Shipment> left;
+        lock (gate)
+        {
+            moves[from] = to;
+            left = items;
+        }
+        foreach (var shipment in left.Where(shipment => shipment.ChatId == from))
             Update(shipment with { ChatId = to, Files = [.. shipment.Files.Select(file => file with { Tried = false, MessageId = 0 })] }, from);
     }
 

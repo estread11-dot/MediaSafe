@@ -27,6 +27,33 @@ public sealed record FolderLink
     public string Name { get; set; } = "";
 }
 
+/// <summary>Почему файл ещё лежит в папке, хотя с ним уже всё решено.</summary>
+public enum MarkReason
+{
+    /// <summary>Материала в Telegram нет, хотя он там был. Файл остаётся, но сам второй раз не отправляется.</summary>
+    Kept,
+
+    /// <summary>Материал удалили из архива. Файл надо убрать, как только получится.</summary>
+    Unwanted,
+
+    /// <summary>Материал в Telegram, а Корзины на этом диске нет.</summary>
+    NoBin,
+}
+
+/// <summary>Файл в папке, с которым уже всё решено.</summary>
+public sealed record FolderMark(string Path, FileStamp Stamp, MarkReason Reason);
+
+/// <summary>Всё, что программа помнит о папках.</summary>
+public sealed record FolderNotes
+{
+    /// <summary>К какой главной папке это относится. В другом месте с такими же именами могут лежать чужие файлы.</summary>
+    public string? Root { get; set; }
+
+    public ImmutableArray<FolderLink> Links { get; set; } = [];
+    public ImmutableArray<FolderMark> Marks { get; set; } = [];
+}
+
+[JsonSerializable(typeof(FolderNotes))]
 [JsonSerializable(typeof(ImmutableArray<FolderLink>))]
 internal sealed partial class FolderJson : JsonSerializerContext;
 
@@ -35,18 +62,20 @@ public sealed class FolderBook(string path)
 {
     private static readonly byte[] Bound = "mediasafe/v1/folders"u8.ToArray();
 
-    internal ImmutableArray<FolderLink> Read(ArchiveKey archive)
+    internal FolderNotes Read(ArchiveKey archive)
     {
-        if (!File.Exists(path)) return [];
+        if (!File.Exists(path)) return new FolderNotes();
         var key = archive.For(KeyPurpose.Catalog);
         try
         {
-            return JsonSerializer.Deserialize(Opener.Open(File.ReadAllBytes(path), key, Bound), FolderJson.Default.ImmutableArrayFolderLink);
+            var text = Opener.Open(File.ReadAllBytes(path), key, Bound);
+            // До версии 1.3.1 здесь был один список папок.
+            return text is [(byte)'[', ..] ? new FolderNotes { Links = JsonSerializer.Deserialize(text, FolderJson.Default.ImmutableArrayFolderLink) } : JsonSerializer.Deserialize(text, FolderJson.Default.FolderNotes) ?? new FolderNotes();
         }
         catch (Exception e) when (e is SealBrokenException or JsonException or IOException or UnauthorizedAccessException)
         {
             ErrorLog.Write("Папки", e);
-            return [];
+            return new FolderNotes();
         }
         finally
         {
@@ -54,12 +83,12 @@ public sealed class FolderBook(string path)
         }
     }
 
-    internal void Write(ArchiveKey archive, ImmutableArray<FolderLink> links)
+    internal void Write(ArchiveKey archive, FolderNotes notes)
     {
         var key = archive.For(KeyPurpose.Catalog);
         try
         {
-            SafeFile.Write(path, Sealer.Seal(JsonSerializer.SerializeToUtf8Bytes(links, FolderJson.Default.ImmutableArrayFolderLink), key, Bound));
+            SafeFile.Write(path, Sealer.Seal(JsonSerializer.SerializeToUtf8Bytes(notes, FolderJson.Default.FolderNotes), key, Bound));
         }
         finally
         {
@@ -92,6 +121,9 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
     private readonly RootWatcher watcher = new();
     private readonly ConcurrentDictionary<string, Leftover> leftovers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (long Size, DateTime Changed, DateTimeOffset Until)> troubles = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Файлы, которые остаются в папке: второй раз их отправлять не надо. Помнятся и после перезапуска.</summary>
+    private readonly ConcurrentDictionary<string, FolderMark> kept = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (long Size, DateTime Changed, DateTimeOffset Since)> seen = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTimeOffset> firstSeen = new(StringComparer.OrdinalIgnoreCase);
 
@@ -99,14 +131,21 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
     private readonly Dictionary<string, DateTimeOffset> renamed = [];
 
     private ImmutableArray<FolderLink> links = [];
+
+    /// <summary>То, что сейчас записано на диске.</summary>
+    private FolderNotes written = new();
+
     private int session = -1;
     private int waiting;
 
     /// <summary>Убирает файл. Подменяется только в тестах: им незачем складывать мусор в настоящую Корзину.</summary>
     internal Func<string, FileStamp, bool, EraseResult> Eraser { get; set; } = Files.Eraser.Erase;
 
-    /// <summary>Пользователь остановил шифрование: пока он сам не продолжит, папки не трогаем.</summary>
-    public bool IsPaused { get; private set; }
+    /// <summary>Пользователь остановил шифрование: пока он сам не продолжит, новые файлы не берутся.</summary>
+    public bool IsPaused => engine.Options.Current.Folders is { IsPaused: true };
+
+    /// <summary>Сколько исходных файлов осталось в папках, потому что Корзины на этом диске нет.</summary>
+    public int Stuck => engine.Options.Current.Folders is null ? 0 : kept.Values.Count(mark => mark.Reason == MarkReason.NoBin);
 
     /// <summary>Главной папки нет на месте: её удалили, или отключён диск.</summary>
     public bool IsRootMissing { get; private set; }
@@ -118,9 +157,12 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
 
     public void Pause(bool pause)
     {
-        IsPaused = pause;
+        engine.Options.Update(options => options.Folders is { } folders ? options with { Folders = folders with { IsPaused = pause } } : options);
         Wake();
     }
+
+    /// <summary>Можно ли сейчас трогать этот файл. Отключённые папки и то, что осталось в прежнем месте, программа не трогает.</summary>
+    private bool IsOurs(string path) => engine.Options.Current.Folders is { } settings && Places.IsInside(Path.GetDirectoryName(path)!, settings.Root);
 
     /// <summary>Подписывается на всё, от чего зависит работа. Вызывается один раз.</summary>
     internal void Follow()
@@ -187,16 +229,39 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
         Volatile.Write(ref waiting, 0);
         if (session != engine.Catalog.Session)
         {
-            links = book.Read(key);
+            Recall(book.Read(key), settings.Root);
             session = engine.Catalog.Session;
         }
+        // Папки перенесли. В новом месте может лежать папка с таким же именем, но чужая.
+        if (written.Root is { } known && !IsSame(known, settings.Root)) Recall(new FolderNotes(), settings.Root);
         if (!IsCatalogReady()) return Soon;
-        var before = links;
         Adopt();
         var isUnsettled = Tidy(settings.Root);
-        if (!links.SequenceEqual(before)) book.Write(key, links);
+        Remember(key, settings.Root);
         if (!IsPaused) isUnsettled |= Take(settings.Root);
         return isUnsettled || !leftovers.IsEmpty ? Soon : Idle;
+    }
+
+    private void Recall(FolderNotes notes, string root)
+    {
+        // У записей старой версии места нет: они относились к той папке, что выбрана сейчас.
+        if (notes.Root is not null && !IsSame(notes.Root, root)) notes = new FolderNotes();
+        written = notes with { Root = root };
+        links = notes.Links;
+        kept.Clear();
+        foreach (var mark in notes.Marks)
+            if (mark.Reason == MarkReason.Unwanted) leftovers.TryAdd(mark.Path, new Leftover(0, new SourceFile(mark.Path, mark.Stamp), "", []));
+            else kept[mark.Path] = mark;
+    }
+
+    /// <summary>Записывает на диск, если что-то изменилось.</summary>
+    private void Remember(ArchiveKey key, string root)
+    {
+        var marks = kept.Values.Concat(leftovers.Values.Where(leftover => leftover.Item.Length == 0).Select(leftover => new FolderMark(leftover.File.Path, leftover.File.Stamp, MarkReason.Unwanted)))
+            .OrderBy(mark => mark.Path, StringComparer.OrdinalIgnoreCase).ToImmutableArray();
+        if (IsSame(written.Root ?? "", root) && links.SequenceEqual(written.Links) && marks.SequenceEqual(written.Marks)) return;
+        written = new FolderNotes { Root = root, Links = links, Marks = marks };
+        book.Write(key, written);
     }
 
     /// <summary>Папка категории или группы на диске. Null, если папок ещё нет.</summary>
@@ -366,7 +431,8 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
         var jobs = new List<ImportJob>();
         foreach (var archive in engine.Catalog.All)
         {
-            if (Home(archive.ChatId) is not { } home || engine.TryPlace(archive.ChatId, out var info) && info is null or { CanSend: false }) continue;
+            // Если Telegram сам стирает сообщения в группе, исходный файл стал бы последней копией.
+            if (Home(archive.ChatId) is not { } home || engine.TryPlace(archive.ChatId, out var info) && info is null or { CanSend: false } or { AutoDelete: > 0 }) continue;
             var place = Path.Combine(root, home.Folder);
             if (!Directory.Exists(place)) continue;
             // Файлы прямо в папке группы остаются без категории.
@@ -380,6 +446,7 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
                 {
                     here.Add(file.Path);
                     if (queued.Contains(file.Path) || leftovers.ContainsKey(file.Path) || taken.Contains(file.Path)) continue;
+                    if (kept.TryGetValue(file.Path, out var mark) && mark.Stamp.Size == file.Size && mark.Stamp.Changed == file.Changed) continue;
                     var isTroubled = troubles.TryGetValue(file.Path, out var trouble) && trouble.Size == file.Size && trouble.Changed == file.Changed;
                     if (isTroubled && now < trouble.Until) continue;
                     if (!seen.TryGetValue(file.Path, out var known) || known.Size != file.Size || known.Changed != file.Changed)
@@ -408,6 +475,7 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
         }
         foreach (var gone in seen.Keys.Where(path => !here.Contains(path)).ToList()) seen.Remove(gone);
         foreach (var gone in troubles.Keys.Where(path => !here.Contains(path)).ToList()) troubles.TryRemove(gone, out _);
+        foreach (var gone in kept.Keys.Where(path => !here.Contains(path)).ToList()) kept.TryRemove(gone, out _);
         if (jobs.Count > 0) engine.Importer.Add(jobs);
         return isUnsettled;
     }
@@ -416,14 +484,29 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
     private async Task Sweep(CancellationToken stop)
     {
         var now = time.GetUtcNow();
+        // Теперь можно стирать совсем, и отсутствие Корзины больше не помеха: такие файлы сверятся с архивом заново.
+        if (engine.Options.Current.Folders is { Erase: true }) foreach (var mark in kept.Values.Where(mark => mark.Reason == MarkReason.NoBin)) kept.TryRemove(mark.Path, out _);
         foreach (var leftover in leftovers.Values.Where(leftover => leftover.NotBefore <= now).ToList())
         {
             stop.ThrowIfCancellationRequested();
+            if (!IsOurs(leftover.File.Path))
+            {
+                leftovers.TryRemove(leftover.File.Path, out _);
+                continue;
+            }
             if (leftover.Item.Length == 0)
             {
-                // Человек удалил материал, а вместе с ним и этот файл. На всякий случай он всегда уходит в Корзину.
-                if (Eraser(leftover.File.Path, leftover.File.Stamp, true) == EraseResult.Refused) Later(leftover);
+                // Человек удалил материал, а вместе с ним и этот файл. На всякий случай он всегда уходит в Корзину, а если
+                // её нет, остаётся в папке: это может быть последняя копия.
+                var result = Eraser(leftover.File.Path, leftover.File.Stamp, true);
+                if (result == EraseResult.Refused) Later(leftover);
+                else if (result == EraseResult.NoBin) Leave(leftover);
                 else leftovers.TryRemove(leftover.File.Path, out _);
+                continue;
+            }
+            if (engine.TryPlace(leftover.ChatId, out var info) && info is { AutoDelete: > 0 })
+            {
+                Later(leftover);
                 continue;
             }
             if (engine.Account.State.Value is not SignIn.Ready || !engine.Account.Online.Value) continue;
@@ -456,6 +539,9 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
                     // Файл открыт в другой программе.
                     Later(leftover);
                     break;
+                case EraseResult.NoBin:
+                    Leave(leftover, MarkReason.NoBin);
+                    break;
                 case EraseResult.Different:
                     // На этом месте уже другой файл. Он пойдёт в архив как новый.
                     leftovers.TryRemove(leftover.File.Path, out _);
@@ -470,11 +556,11 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
 
     private void Later(Leftover leftover) => leftovers.TryUpdate(leftover.File.Path, leftover with { NotBefore = time.GetUtcNow() + Idle }, leftover);
 
-    /// <summary>Материала в Telegram нет, хотя он там был. Файл остаётся в папке, и сами его туда больше не шлём.</summary>
-    private void Leave(Leftover leftover)
+    /// <summary>Файл остаётся в папке, и сами его больше не шлём: материала в Telegram нет, хотя он там был, или файл некуда убрать.</summary>
+    private void Leave(Leftover leftover, MarkReason reason = MarkReason.Kept)
     {
+        kept[leftover.File.Path] = new FolderMark(leftover.File.Path, leftover.File.Stamp, reason);
         leftovers.TryRemove(leftover.File.Path, out _);
-        troubles[leftover.File.Path] = (leftover.File.Stamp.Size, leftover.File.Stamp.Changed, DateTimeOffset.MaxValue);
     }
 
     /// <summary>Где лежит материал, повтор которого нашёлся в папке. Null, если он ещё сам уходит в Telegram или архив заперт.</summary>
@@ -490,7 +576,14 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
     private void RemoveEmpty(string folder)
     {
         if (engine.Options.Current.Folders is not { } settings) return;
-        while (Path.GetRelativePath(settings.Root, folder).Split(Path.DirectorySeparatorChar) is { Length: > 2 } parts && parts[0] != ".." && !Directory.EnumerateFileSystemEntries(folder).Any() && Remove(folder)) folder = Path.GetDirectoryName(folder)!;
+        try
+        {
+            while (Path.GetRelativePath(settings.Root, folder).Split(Path.DirectorySeparatorChar) is { Length: > 2 } parts && parts[0] != ".." && !Directory.EnumerateFileSystemEntries(folder).Any() && Remove(folder)) folder = Path.GetDirectoryName(folder)!;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Папку уже убрали.
+        }
     }
 
     /// <summary>
@@ -502,4 +595,13 @@ public sealed class Folders(Engine engine, FolderBook book, TimeProvider time)
         leftovers[source.Path] = new Leftover(0, source, "", []);
         Wake();
     }
+
+    /// <summary>То же самое, но файл уже ушёл в Telegram, а убрать его ещё не вышло: например, он открыт в плеере.</summary>
+    internal void Discard(string item)
+    {
+        foreach (var leftover in leftovers.Values.Where(leftover => leftover.Item == item)) Discard(leftover.File);
+    }
+
+    /// <summary>Лежит ли в папках исходный файл этого материала.</summary>
+    public bool Holds(string item) => leftovers.Values.Any(leftover => leftover.Item == item && IsOurs(leftover.File.Path)) || engine.Outbox.Items.Any(shipment => shipment.About == item && shipment.Source is { } source && IsOurs(source.Path));
 }

@@ -67,37 +67,6 @@ internal static unsafe partial class Native
         return SetFileInformationByHandle(handle, disposition, &plain, sizeof(byte));
     }
 
-    /// <summary>Перемещает файл в Корзину без вопросов и окон.</summary>
-    public static bool MoveToBin(string path)
-    {
-        const uint delete = 3;
-        const ushort silent = 0x4, noConfirmation = 0x10, allowUndo = 0x40, noErrorUi = 0x400;
-        // Список путей заканчивается двойным нулём.
-        fixed (char* from = path + "\0\0")
-        {
-            var operation = new ShellOperation
-            {
-                Function = delete,
-                From = from,
-                Flags = silent | noConfirmation | allowUndo | noErrorUi,
-            };
-            return SHFileOperationW(&operation) == 0 && operation.Aborted == 0 && !File.Exists(path);
-        }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ShellOperation
-    {
-        public nint Window;
-        public uint Function;
-        public char* From;
-        public char* To;
-        public ushort Flags;
-        public int Aborted;
-        public nint NameMappings;
-        public char* ProgressTitle;
-    }
-
     private static string LongPath(string path) =>
         path.Length < 248 || path.StartsWith(@"\\", StringComparison.Ordinal) ? path : @"\\?\" + Path.GetFullPath(path);
 
@@ -111,7 +80,4 @@ internal static unsafe partial class Native
     [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetFileInformationByHandle(SafeFileHandle file, int kind, void* info, uint size);
-
-    [LibraryImport("shell32")]
-    private static partial int SHFileOperationW(ShellOperation* operation);
 }

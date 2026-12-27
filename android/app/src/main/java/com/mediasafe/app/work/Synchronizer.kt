@@ -240,6 +240,8 @@ class Synchronizer(private val catalog: Catalog, private val lock: ArchiveLock, 
                 }
                 val dead = read.filter { isBuried(it.first, it.second) }.map { it.first }
                 if (dead.isNotEmpty()) {
+                    // По этим именам страховка узнает, что и её копии не нужны.
+                    buried += dead
                     catalog.change(chatId) { it.copy(files = it.files - dead.toSet()) }
                     returned(chatId, dead.mapNotNull { messages[it] })
                 }

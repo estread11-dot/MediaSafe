@@ -11,6 +11,7 @@ import com.mediasafe.app.telegram.TdError
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.Catalog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 import java.time.Instant
@@ -62,9 +64,15 @@ class Reserve(
     /**
      * С какого времени файла нет в запасной группе. Так начинается и удаление на другом устройстве: за запасной
      * копией вот-вот исчезнет основная. Скопировать её в это мгновение снова значило бы потом вернуть удалённое,
-     * поэтому сразу копируется только то, что отправило само это приложение.
+     * поэтому сразу копируется только то, что отправило само это приложение. У каждой группы отсчёт свой.
      */
-    private val absent = ConcurrentHashMap<String, Instant>()
+    private val absent = ConcurrentHashMap<Pair<Long, String>, Instant>()
+
+    /** Вторые копии одного и того же: запасная группа и сообщение, а значение — имя файла. */
+    private val doubles = ConcurrentHashMap<Pair<Long, Long>, String>()
+
+    /** Когда в запасную группу в последний раз что-то копировало другое устройство. */
+    private val heard = ConcurrentHashMap<Long, Instant>()
     private val _views = MutableStateFlow<Map<Long, ReserveView>>(emptyMap())
 
     /** Telegram попросил подождать. */
@@ -78,13 +86,17 @@ class Reserve(
     init {
         depot.onArrived { chat, file ->
             // Копию сделало другое устройство.
-            ownerOf(chat)?.let { learn(it.chatId, listOf(file)) }
+            ownerOf(chat)?.let {
+                heard[chat] = now()
+                learn(it.chatId, chat, listOf(file))
+            }
             wake()
         }
         depot.onVanished { chat, messages ->
             ownerOf(chat)?.let { owner ->
                 val gone = messages.toSet()
                 catalog.change(owner.chatId) { archive -> archive.copy(copies = archive.copies.filterValues { it !in gone }) }
+                gone.forEach { doubles -= chat to it }
             }
             wake()
         }
@@ -97,8 +109,8 @@ class Reserve(
     }
 
     /** Файл отправило это приложение: он новый, и ждать с его копией нечего. */
-    fun note(file: StoredFile) {
-        absent[file.name.toString()] = Instant.EPOCH
+    fun note(chatId: Long, file: StoredFile) {
+        absent[chatId to file.name.toString()] = Instant.EPOCH
         wake()
     }
 
@@ -108,6 +120,8 @@ class Reserve(
         noticed.clear()
         tidying.clear()
         absent.clear()
+        doubles.clear()
+        heard.clear()
         _views.value = emptyMap()
     }
 
@@ -126,6 +140,7 @@ class Reserve(
         try {
             val session = catalog.session
             if (!scan(chatId, reserve, session)) return false
+            clean(chatId, reserve)
             val soon = giveBack(chatId, reserve, session)
             return copy(chatId, reserve, session) || soon
         } catch (e: CancellationException) {
@@ -169,10 +184,33 @@ class Reserve(
         }
         if (!isStill(chatId, reserve, session)) return false
         if (extra.isNotEmpty()) depot.delete(reserve, extra)
-        catalog.change(chatId, session) { archive -> if (archive.reserveId != reserve) archive else archive.copy(copies = copies + archive.copies.filterValues { it > newest }) }
+        // Пока группу просматривали, в неё могло прийти что-то ещё.
+        catalog.find(chatId)?.copies.orEmpty().forEach { (name, message) -> if (message > newest && name in copies) doubles[reserve to message] = name }
+        catalog.change(chatId, session) { archive -> if (archive.reserveId != reserve) archive else archive.copy(copies = archive.copies.filterValues { it > newest } + copies) }
         scanned[chatId] = reserve to moment
         show(chatId, ReserveView(missing(chatId).size))
         return true
+    }
+
+    /** Убирает из запасной группы лишнее: вторые копии и то, что пользователь удалил. */
+    private suspend fun clean(chatId: Long, reserve: Long) {
+        val archive = catalog.find(chatId)?.takeIf { it.reserveId == reserve } ?: return
+        val dead = archive.copies.filterKeys(synchronizer::isBuried)
+        val extra = doubles.keys.filter { it.first == reserve }.map { it.second }
+        if (dead.isEmpty() && extra.isEmpty()) return
+        depot.delete(reserve, dead.values + extra)
+        catalog.change(chatId) { known -> if (known.reserveId != reserve) known else known.copy(copies = known.copies - dead.keys) }
+        extra.forEach { doubles -= reserve to it }
+    }
+
+    /** Между порциями пускаем вперёд того, кто хочет что-то удалить: копирование может идти долго. */
+    private suspend fun breathe() {
+        turn.unlock()
+        try {
+            delay(PAUSE / haste)
+        } finally {
+            withContext(NonCancellable) { turn.lock() }
+        }
     }
 
     /** Архив не запирали, и запасная группа у него та же: её могли завести заново на другом устройстве. */
@@ -184,16 +222,20 @@ class Reserve(
             val moment = now()
             val all = missing(chatId)
             val names = all.mapTo(HashSet()) { it.first }
-            absent.keys.removeIf { it !in names }
-            val missing = all.filter { (name, _) -> Duration.between(absent.getOrPut(name) { moment }, moment) >= GRACE }
+            absent.keys.removeIf { (chat, name) -> chat == chatId && name !in names }
+            // Пока копирует другое устройство, не мешаем: иначе у каждого файла было бы по две копии. Своё копируем всегда.
+            val isOther = Duration.between(heard[reserve] ?: Instant.EPOCH, moment) < GRACE
+            val missing = all.filter { (name, _) -> absent.getOrPut(chatId to name) { moment }.let { since -> since == Instant.EPOCH || !isOther && Duration.between(since, moment) >= GRACE } }
             show(chatId, ReserveView(all.size))
             if (missing.isEmpty()) return all.isNotEmpty()
             val result = depot.copy(chatId, missing.take(PORTION).map { it.second }, reserve)
-            if (isStill(chatId, reserve, session)) learn(chatId, result.files, session)
+            learn(chatId, reserve, result.files)
+            // Чем кончилось, неизвестно: копия могла и дойти. Прежде чем делать вторую, посмотрим в самой группе.
+            if (result.error?.code == 0) scanned.remove(chatId)
             result.error?.let { throw it }
             // Ничего не скопировалось: этих сообщений в группе уже нет. Каталог узнает об этом при сверке.
             if (result.files.isEmpty()) return false
-            delay(PAUSE / haste)
+            breathe()
         }
         return false
     }
@@ -223,7 +265,7 @@ class Reserve(
             // Чего не вышло скопировать, того нет и в запасной группе.
             val back = result.files.mapTo(HashSet()) { it.name.toString() }
             catalog.change(chatId, session) { archive -> archive.copy(copies = archive.copies - lost.map { it.first }.filter { it !in back }.toSet()) }
-            delay(PAUSE / haste)
+            breathe()
         }
         synchronizer.readCards()
         tidying[chatId] = now().plus(GRACE).plus(GRACE)
@@ -243,14 +285,23 @@ class Reserve(
      *
      * @param names имена файлов материала.
      * @param erase удаление из основной группы.
+     * @throws TdError до запасной копии не добраться. Тогда не удаляется ничего: иначе удалённое потом вернулось бы.
      */
     suspend fun forget(chatId: Long, names: Set<String>, erase: suspend () -> Unit) = try {
         turn.withLock {
-            val reserve = catalog.find(chatId)?.reserveId ?: 0
-            if (reserve != 0L && scan(chatId, reserve, catalog.session)) {
-                val copies = catalog.find(chatId)?.copies.orEmpty().filterKeys { it in names }.values
-                if (copies.isNotEmpty()) depot.delete(reserve, copies)
-                catalog.change(chatId) { it.copy(copies = it.copies - names) }
+            // Пока ждали своей очереди, архив могли запереть.
+            val archive = catalog.find(chatId) ?: throw TdError(0, "Архив заперт")
+            val reserve = archive.reserveId
+            if (reserve != 0L) {
+                val known = if (scan(chatId, reserve, catalog.session)) catalog.find(chatId) else null
+                if (known != null) {
+                    val copies = known.copies.filterKeys { it in names }.values + doubles.filter { (place, name) -> place.first == reserve && name in names }.keys.map { it.second }
+                    if (copies.isNotEmpty()) depot.delete(reserve, copies)
+                    catalog.change(chatId) { it.copy(copies = it.copies - names) }
+                } else if (!viewOf(chatId).isLost) {
+                    // Если запасной группы больше нет, стирать в ней нечего. А эта просто не прочиталась.
+                    throw TdError(0, "Запасная группа не прочиталась")
+                }
             }
             erase()
         }
@@ -260,7 +311,7 @@ class Reserve(
 
     /** Запасную группу только что завели: копировать в неё можно сразу и всё. */
     suspend fun begin(chatId: Long) {
-        catalog.find(chatId)?.files?.keys?.forEach { absent[it] = Instant.EPOCH }
+        catalog.find(chatId)?.files?.keys?.forEach { absent[chatId to it] = Instant.EPOCH }
         look(chatId)
         wake()
     }
@@ -274,8 +325,14 @@ class Reserve(
 
     private fun ownerOf(reserve: Long): Archive? = catalog.all.firstOrNull { it.reserveId == reserve }
 
-    private fun learn(chatId: Long, files: List<StoredFile>, session: Int? = null) {
-        if (files.isNotEmpty()) catalog.change(chatId, session) { archive -> archive.copy(copies = archive.copies + files.associate { it.name.toString() to it.messageId }) }
+    /** Запоминает, что появилось в запасной группе. */
+    private fun learn(chatId: Long, reserve: Long, files: List<StoredFile>) {
+        val known = catalog.find(chatId)?.takeIf { it.reserveId == reserve && files.isNotEmpty() }?.copies ?: return
+        // Два устройства скопировали одно и то же. Остаётся то, что пришло раньше, а вторую копию надо убрать.
+        for (file in files) known[file.name.toString()]?.takeIf { it != file.messageId }?.let { twin -> doubles[reserve to maxOf(twin, file.messageId)] = file.name.toString() }
+        catalog.change(chatId) { archive ->
+            if (archive.reserveId != reserve) archive else archive.copy(copies = archive.copies + files.associate { file -> file.name.toString().let { it to minOf(archive.copies[it] ?: file.messageId, file.messageId) } })
+        }
     }
 
     private fun show(chatId: Long, view: ReserveView) = _views.update { if (it[chatId] == view) it else it + (chatId to view) }

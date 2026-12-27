@@ -38,7 +38,9 @@ public sealed partial class StatusModel(Engine engine, Action<long> rescue) : Ob
         var gone = engine.Catalog.All.FirstOrDefault(archive => archive.ReserveId != 0 && engine.TryPlace(archive.ChatId, out var info) && info is null);
         broken = gone?.ChatId ?? 0;
         if (gone is not null)
-            Show("Группу удалили!", $"«{gone.Title}» в Telegram больше нет, но все материалы целы в запасной группе.", 0, StatusAction.Rescue, trouble: true);
+            Show("Группу удалили!", engine.NotCopied(gone.ChatId) is { Count: > 0 and var late }
+                ? $"«{gone.Title}» в Telegram больше нет. Почти всё цело в запасной группе, но не всё успело скопироваться: не хватает {Words.Items(late)}."
+                : $"«{gone.Title}» в Telegram больше нет, но все материалы целы в запасной группе.", 0, StatusAction.Rescue, trouble: true);
         else if (fading is not null && engine.TryPlace(fading.ChatId, out var place) && place is not null)
             Show("Архив сотрётся сам!", $"Выключите в Telegram автоудаление в группе «{fading.Title}»: сообщения исчезнут {Words.After(place.AutoDelete)}.", 0, trouble: true);
         else if (engine.Importer.View is { IsWaiting: true } pending)
@@ -62,6 +64,8 @@ public sealed partial class StatusModel(Engine engine, Action<long> rescue) : Ob
             Show("Папки на паузе", "Новые файлы из них не шифруются.", 0, StatusAction.Resume);
         else if (engine.Folders.IsRootMissing)
             Show("Папок нет на месте", $"Не нахожу «{engine.Options.Current.Folders?.Root}». Если она на другом диске, подключите его.", 0, trouble: true);
+        else if (engine.Folders.Stuck is > 0 and var stuck)
+            Show("Исходные файлы остались в папках", $"{Words.Files(stuck)} уже в Telegram, но Корзины на этом диске нет. В окошке «Папки на компьютере» можно выбрать «Стереть совсем».", 0);
         else if (sync is { IsBusy: true, Left: > 3 })
             Show("Читаю каталог", $"осталось {Words.Count(sync.Left, "запись", "записи", "записей")}", 100.0 * (sync.Total - sync.Left) / Math.Max(1, sync.Total));
         else Show("", "", 0);
