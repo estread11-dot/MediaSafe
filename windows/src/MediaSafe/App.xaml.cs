@@ -55,7 +55,7 @@ public partial class App
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        engine = new Engine(launch.Paths, launch.Telegram(), new MediaProbe(), new WindowsCipher(), time);
+        engine = new Engine(launch.Paths, launch.Telegram(), new MediaProbe(() => engine.Options.Current.VideoThumbs), new WindowsCipher(), time);
         engine.Start();
         themes = new Themes(engine.Options);
         PutOnTheme();

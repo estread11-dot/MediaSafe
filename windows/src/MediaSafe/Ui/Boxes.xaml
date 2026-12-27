@@ -547,21 +547,42 @@
                             <TextBlock Style="{StaticResource Small}" Text="И от тех, кому вы показываете свой экран." />
                         </StackPanel>
                     </CheckBox>
+                    <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding HideVideos}" AutomationProperties.Name="Прятать картинки видео">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Body}" Text="Прятать картинки видео" />
+                            <TextBlock Style="{StaticResource Small}" Text="Вместо них будет заглушка, и в ленте видео сами не заиграют. Посторонний не увидит, что в них." />
+                        </StackPanel>
+                    </CheckBox>
                     <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE72E;" Content="Сменить пароль архива" Command="{Binding ChangePasswordCommand}" />
                     <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления" Command="{Binding SaveKeyCommand}" />
                     <Button Style="{StaticResource RowButton}" Padding="22,0" ui:Look.Glyph="&#xE890;" Content="Что видит Telegram" Command="{Binding ShowPrivacyCommand}" />
 
                     <TextBlock Style="{StaticResource Section}" Text="Видео в ленте" />
-                    <RadioButton Style="{StaticResource Choice}" IsChecked="{Binding PlaysInFeed}" AutomationProperties.Name="Играть сразу">
+                    <RadioButton Style="{StaticResource Choice}" GroupName="FeedVideo" IsChecked="{Binding PlaysInFeed}" AutomationProperties.Name="Играть сразу">
                         <StackPanel>
                             <TextBlock Style="{StaticResource Body}" Text="Играть сразу, без звука" />
                             <TextBlock Style="{StaticResource Small}" Text="Если видео не больше 50 МБ или уже скачано на этот компьютер." />
                         </StackPanel>
                     </RadioButton>
-                    <RadioButton Style="{StaticResource Choice}" IsChecked="{Binding ShowsPictures}" AutomationProperties.Name="Только картинка">
+                    <RadioButton Style="{StaticResource Choice}" GroupName="FeedVideo" IsChecked="{Binding ShowsPictures}" AutomationProperties.Name="Только картинка">
                         <StackPanel>
                             <TextBlock Style="{StaticResource Body}" Text="Показывать только картинку" />
                             <TextBlock Style="{StaticResource Small}" Text="Само видео скачается, когда вы по нему щёлкнете." />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <TextBlock Style="{StaticResource Section}" Text="Картинки для видео" />
+                    <TextBlock Style="{StaticResource Small}" Margin="22,0,22,8" Text="Когда вы добавляете видео, программа делает для него маленькую картинку." />
+                    <RadioButton Style="{StaticResource Choice}" GroupName="VideoThumbs" IsChecked="{Binding ThumbsByCard}" AutomationProperties.Name="Видеокартой">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Body}" Text="Делать видеокартой" />
+                            <TextBlock Style="{StaticResource Small}" Text="Обычный способ." />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource Choice}" GroupName="VideoThumbs" IsChecked="{Binding ThumbsByProcessor}" AutomationProperties.Name="Процессором">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Body}" Text="Делать процессором" />
+                            <TextBlock Style="{StaticResource Small}" Text="Выберите, если при загрузке многих видео компьютер зависает или перезагружается." />
                         </StackPanel>
                     </RadioButton>
 

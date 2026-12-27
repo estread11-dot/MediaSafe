@@ -37,6 +37,16 @@ public enum FeedVideo
     Picture,
 }
 
+/// <summary>Чем делать картинки для видео, когда их загружают.</summary>
+public enum VideoThumbs
+{
+    /// <summary>Видеокартой.</summary>
+    Card,
+
+    /// <summary>Процессором. Выручает, если драйвер видеокарты сбоит.</summary>
+    Processor,
+}
+
 /// <summary>Что делать, когда запись доиграла.</summary>
 public enum Repeat
 {
@@ -88,6 +98,7 @@ public sealed record Options
     public double Volume { get; set; } = 0.8;
 
     public FeedVideo FeedVideo { get; set; }
+    public VideoThumbs VideoThumbs { get; set; }
     public Repeat VideoRepeat { get; set; }
     public Repeat MusicRepeat { get; set; }
 
@@ -102,6 +113,9 @@ public sealed record Options
 
     /// <summary>Окно не попадает на снимки экрана и к тем, кому показывают экран.</summary>
     public bool HideOnShots { get; set; }
+
+    /// <summary>Вместо картинок видео стоят заглушки: посторонний не увидит, что в них.</summary>
+    public bool HideVideos { get; set; }
 
     /// <summary>Фон светлой темы. Null — обычный.</summary>
     public Paper? LightPaper { get; set; }

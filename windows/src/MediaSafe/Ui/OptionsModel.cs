@@ -74,6 +74,13 @@ public sealed partial class OptionsModel : DialogModel
         set => engine.Options.Update(options => options with { HideOnShots = value });
     }
 
+    /// <summary>Вместо картинок видео стоят заглушки, и в ленте видео сами не играют.</summary>
+    public bool HideVideos
+    {
+        get => engine.Options.Current.HideVideos;
+        set => engine.Options.Update(options => options with { HideVideos = value });
+    }
+
     /// <summary>Видео в ленте играют сами. Иначе видна только картинка, а само видео скачивается по щелчку.</summary>
     public bool PlaysInFeed
     {
@@ -85,6 +92,19 @@ public sealed partial class OptionsModel : DialogModel
     {
         get => !PlaysInFeed;
         set => PlaysInFeed = !value;
+    }
+
+    /// <summary>Картинки для загружаемых видео делает видеокарта. Иначе — процессор.</summary>
+    public bool ThumbsByCard
+    {
+        get => engine.Options.Current.VideoThumbs == VideoThumbs.Card;
+        set => engine.Options.Update(options => options with { VideoThumbs = value ? VideoThumbs.Card : VideoThumbs.Processor });
+    }
+
+    public bool ThumbsByProcessor
+    {
+        get => !ThumbsByCard;
+        set => ThumbsByCard = !value;
     }
 
     private static IReadOnlyList<T> With<T, TKey>(List<T> choices, T current, Func<T, TKey> key)

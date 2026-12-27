@@ -104,6 +104,70 @@ public sealed class PlayerTests : LabTests
         shell.Dispose();
     });
 
+    /// <summary>Загружают сразу много видео: каждое новое не должно заводить видеокарту ещё и в ленте.</summary>
+    [Fact]
+    public Task While_files_are_being_encrypted_new_videos_do_not_start_in_the_feed() => OnScreen(async () =>
+    {
+        var (device, chat, shell) = await Filled("1.mp4", "2.mp4");
+        var videos = Items(shell);
+        shell.Videos.Show([videos[0]]);
+        var asked = 0;
+        shell.PropertyChanged += (_, change) => asked += change.PropertyName == nameof(ShellModel.Videos) ? 1 : 0;
+
+        // Диска не хватает, и шифрование ждёт, пока уйдёт зашифрованное раньше.
+        var room = device.Engine.Packer.FreeSpace;
+        device.Td.SetOnline(false);
+        await device.Pack(chat, Source("Первый.bin", 5000), new Draft("Первый.bin"));
+        device.Engine.Packer.FreeSpace = _ => 0;
+        Assert.True(device.Engine.Importer.Add([new ImportJob(chat.ChatId, Source("Второй.bin", 5000), new Draft("Второй.bin"))]));
+        shell.Videos.Show(videos);
+        Assert.Equal([true, false], videos.Select(video => video.Mini is not null));
+        shell.Refresh();
+        Assert.Equal(0, asked);
+
+        device.Engine.Packer.FreeSpace = room;
+        await Until(() => !device.Engine.Importer.IsBusy, "всё зашифровано");
+        shell.Refresh();
+        shell.Refresh();
+        Assert.Equal(1, asked);
+        shell.Videos.Show(videos);
+        Assert.Equal([true, true], videos.Select(video => video.Mini is not null));
+        device.Td.SetOnline(true);
+        shell.Dispose();
+    });
+
+    /// <summary>Картинки видео спрятали от посторонних: в ленте ничего не играет и не расшифровывается, а потом всё возвращается.</summary>
+    [Fact]
+    public Task Hidden_videos_show_nothing_until_they_are_opened() => OnScreen(async () =>
+    {
+        var (device, chat, shell) = await Filled("1.mp4", "2.mp4");
+        var videos = Items(shell);
+        shell.Videos.Show(videos);
+        Assert.Equal(2, shell.Videos.Playing.Count);
+
+        device.Engine.Options.Update(options => options with { HideVideos = true });
+        shell.Refresh();
+        await device.Pack(chat, Source("Лиса.jpg"), new Draft("Лиса.jpg"));
+        shell.Refresh();
+        var photo = Items(shell).Single(item => item.Name == "Лиса.jpg");
+        Assert.Equal((true, true, false), (videos[0].IsVeiled, videos[1].IsVeiled, photo.IsVeiled));
+        shell.Videos.Show(videos);
+        Assert.Empty(shell.Videos.Playing);
+        Assert.All(videos, video => Assert.Null(video.Picture));
+
+        // Нажали на видео: его открыли нарочно, и оно играет.
+        shell.OpenItemCommand.Execute(videos[0]);
+        await Until(() => shell.Viewer!.Player!.IsMoving, "видео в просмотре идёт");
+        shell.CloseViewer();
+
+        device.Engine.Options.Update(options => options with { HideVideos = false });
+        shell.Refresh();
+        Assert.All(videos, video => Assert.False(video.IsVeiled));
+        shell.Videos.Show(videos);
+        Assert.Equal(2, shell.Videos.Playing.Count);
+        shell.Dispose();
+    });
+
     [Fact]
     public Task Heavy_videos_wait_for_a_click_unless_they_are_already_here() => OnScreen(async () =>
     {

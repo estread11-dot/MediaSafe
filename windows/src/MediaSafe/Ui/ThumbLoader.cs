@@ -20,7 +20,7 @@ public sealed class ThumbLoader(Engine engine)
 
     public void Ask(ItemModel item)
     {
-        if (item.Picture is not null || !item.HasThumb || closing.IsCancellationRequested || !asked.Add(item)) return;
+        if (item.Picture is not null || !item.HasThumb || item.IsVeiled || closing.IsCancellationRequested || !asked.Add(item)) return;
         wanted.Add(item);
         Pump();
     }
@@ -52,8 +52,9 @@ public sealed class ThumbLoader(Engine engine)
         {
             var file = item.File;
             var picture = await Task.Run(async () => Photos.Thumb(await engine.Synchronizer.ThumbOf(item.ChatId, file, closing.Token), Side));
-            if (closing.IsCancellationRequested || picture is null) return;
+            if (closing.IsCancellationRequested || picture is null || item.IsVeiled) return;
             item.Picture = picture;
+            kept.Remove(item);
             kept.AddLast(item);
             for (var old = kept.First; kept.Count > Kept && old is not null;)
             {

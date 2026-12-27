@@ -2,6 +2,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using MediaSafe.Crypto;
 using MediaSafe.Media;
+using MediaSafe.Storage;
 using MediaSafe.Vault;
 
 namespace MediaSafe.Tests;
@@ -9,6 +10,9 @@ namespace MediaSafe.Tests;
 /// <summary>Чтение настоящих фото, видео и звука средствами Windows.</summary>
 public sealed class MediaTests
 {
+    /// <summary>HOW=Processor проверяет чтение без видеокарты на всех образцах сразу.</summary>
+    private static VideoThumbs How => Enum.TryParse<VideoThumbs>(Environment.GetEnvironmentVariable("HOW"), out var how) ? how : VideoThumbs.Card;
+
     private static string Sample(string name) => Path.Combine(AppContext.BaseDirectory, "vectors", "media", name);
 
     private static Color At(BitmapSource picture, int x, int y)
@@ -27,7 +31,7 @@ public sealed class MediaTests
         foreach (var file in Directory.EnumerateFiles(folder))
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            var facts = await new MediaProbe().Look(file, default);
+            var facts = await new MediaProbe(() => How).Look(file, default);
             lines.Add($"{Path.GetFileName(file)}: {facts.Type} {facts.Mime} {facts.Width}x{facts.Height} {facts.Seconds} с, снято {facts.Taken:yyyy-MM-dd HH:mm:ss zzz}, миниатюра {facts.Thumb.Length} б, за {clock.ElapsedMilliseconds} мс");
             if (facts.Thumb.Length > 0) File.WriteAllBytes(Path.Combine(Directory.CreateDirectory(Path.Combine(folder, "out")).FullName, Path.GetFileName(file) + ".jpg"), facts.Thumb);
         }
@@ -37,7 +41,7 @@ public sealed class MediaTests
     [Fact]
     public async Task A_photo_taken_sideways_is_put_upright()
     {
-        var facts = await new MediaProbe().Look(Sample("turned.jpg"), default);
+        var facts = await new MediaProbe(() => How).Look(Sample("turned.jpg"), default);
         Assert.Equal((ItemType.Photo, "image/jpeg", 800, 1200), (facts.Type, facts.Mime, facts.Width, facts.Height));
         Assert.Equal(new DateTimeOffset(2024, 5, 6, 7, 8, 9, TimeSpan.FromHours(5)), facts.Taken);
         var thumb = Photos.Thumb(facts.Thumb, 0)!;
@@ -48,11 +52,13 @@ public sealed class MediaTests
     }
 
     [Theory]
-    [InlineData("video.mp4", 480, 270)]
-    [InlineData("turned.mp4", 270, 480)]
-    public async Task A_video_gives_its_size_length_date_and_picture(string name, int width, int height)
+    [InlineData("video.mp4", 480, 270, VideoThumbs.Card)]
+    [InlineData("turned.mp4", 270, 480, VideoThumbs.Card)]
+    [InlineData("video.mp4", 480, 270, VideoThumbs.Processor)]
+    [InlineData("turned.mp4", 270, 480, VideoThumbs.Processor)]
+    public async Task A_video_gives_its_size_length_date_and_picture(string name, int width, int height, VideoThumbs how)
     {
-        var facts = await new MediaProbe().Look(Sample(name), default);
+        var facts = await new MediaProbe(() => how).Look(Sample(name), default);
         Assert.Equal((ItemType.Video, width, height), (facts.Type, facts.Width, facts.Height));
         Assert.InRange(facts.Seconds, 5.9, 6.2);
         Assert.Equal(new DateTimeOffset(2024, 5, 6, 7, 8, 9, TimeSpan.Zero), facts.Taken);
@@ -62,10 +68,28 @@ public sealed class MediaTests
         Assert.True(Enumerable.Range(1, 8).Select(i => At(thumb, width * i / 9, height / 2)).Distinct().Count() > 3);
     }
 
-    [Fact]
-    public async Task A_song_gives_its_length_and_a_broken_file_is_still_accepted()
+    /// <summary>Видеокарта и процессор делают одну и ту же картинку: тем же боком и тех же цветов.</summary>
+    [Theory]
+    [InlineData("video.mp4")]
+    [InlineData("turned.mp4")]
+    public async Task The_processor_makes_the_same_picture_as_the_video_card(string name)
     {
-        var song = await new MediaProbe().Look(Sample("sound.mp3"), default);
+        var (card, processor) = (await Picture(VideoThumbs.Card), await Picture(VideoThumbs.Processor));
+        Assert.Equal((card.PixelWidth, card.PixelHeight), (processor.PixelWidth, processor.PixelHeight));
+        // Кадры могут быть соседними, а в видео кое-что движется: сходиться должно почти всё, но не всё.
+        var places = Enumerable.Range(1, 11).SelectMany(x => Enumerable.Range(1, 11).Select(y => (X: card.PixelWidth * x / 12, Y: card.PixelHeight * y / 12))).ToList();
+        var same = places.Count(at => (At(card, at.X, at.Y), At(processor, at.X, at.Y)) is var (one, other) && Math.Abs(one.R - other.R) + Math.Abs(one.G - other.G) + Math.Abs(one.B - other.B) < 60);
+        Assert.True(same > places.Count * 0.7, $"сошлись {same} точек из {places.Count}");
+
+        async Task<BitmapSource> Picture(VideoThumbs how) => Photos.Thumb((await new MediaProbe(() => how).Look(Sample(name), default)).Thumb, 0)!;
+    }
+
+    [Theory]
+    [InlineData(VideoThumbs.Card)]
+    [InlineData(VideoThumbs.Processor)]
+    public async Task A_song_gives_its_length_and_a_broken_file_is_still_accepted(VideoThumbs how)
+    {
+        var song = await new MediaProbe(() => how).Look(Sample("sound.mp3"), default);
         Assert.Equal(ItemType.Audio, song.Type);
         Assert.InRange(song.Seconds, 4.9, 5.2);
 
@@ -76,7 +100,7 @@ public sealed class MediaTests
             {
                 var path = Path.Combine(folder.FullName, name);
                 File.WriteAllBytes(path, name[0] == 'п' ? [] : new byte[5000]);
-                var facts = await new MediaProbe().Look(path, default);
+                var facts = await new MediaProbe(() => how).Look(path, default);
                 Assert.Empty(facts.Thumb);
                 Assert.NotEqual(ItemType.File, facts.Type);
                 using var free = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);

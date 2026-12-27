@@ -43,6 +43,9 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
 
     [ObservableProperty] private bool isPlaying;
 
+    /// <summary>Картинка спрятана от посторонних глаз, на её месте заглушка.</summary>
+    [ObservableProperty] private bool isVeiled;
+
     public long ChatId { get; } = chatId;
     public string Id { get; } = id;
 
@@ -94,6 +97,13 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
     {
         get => picture;
         set => SetProperty(ref picture, value);
+    }
+
+    partial void OnIsVeiledChanged(bool value)
+    {
+        // Спрятанное и в памяти держать незачем.
+        if (value) Picture = null;
+        else if (Watchers > 0) loader.Ask(this);
     }
 
     /// <summary>Сколько элементов экрана сейчас показывают этот материал.</summary>

@@ -50,4 +50,9 @@
     </LinearGradientBrush>
     <SolidColorBrush x:Key="SkyInk" Color="#73FFFFFF" />
     <SolidColorBrush x:Key="TileBack" Color="#E9EFF3" />
+    <!-- Заглушка вместо спрятанной картинки -->
+    <LinearGradientBrush x:Key="Veil" StartPoint="0,0" EndPoint="0.5,1">
+        <GradientStop Color="#A8D5F1" Offset="0" />
+        <GradientStop Color="#6BB2E1" Offset="1" />
+    </LinearGradientBrush>
 </ResourceDictionary>

@@ -71,7 +71,7 @@ public sealed class FeedVideos(Engine engine)
     private readonly List<MiniPlayer> playing = [];
     private readonly HashSet<string> refused = [];
     private readonly Dictionary<string, TimeSpan> places = [];
-    private bool isPaused;
+    private bool isPaused, isWaiting;
 
     public IReadOnlyList<MiniPlayer> Playing => playing;
 
@@ -79,7 +79,10 @@ public sealed class FeedVideos(Engine engine)
     public void Show(IReadOnlyList<ItemModel> visible)
     {
         if (isPaused) visible = [];
-        var wanted = visible.Where(Fits).Take(AtOnce).ToList();
+        // Пока шифруются новые файлы, лента бежит, и каждое добавленное видео начинало бы играть. При загрузке сотен
+        // видео это лишняя работа для видеокарты: новые ждут конца, а то, что уже играет, не прерывается.
+        isWaiting = visible.Count > 0 && engine.Importer.IsBusy;
+        var wanted = visible.Where(item => Fits(item) && (item.Mini is not null || !isWaiting)).Take(AtOnce).ToList();
         foreach (var old in playing.Where(player => !wanted.Contains(player.Item)).ToList()) Close(old);
         foreach (var item in wanted.Where(item => item.Mini is null))
         {
@@ -87,6 +90,14 @@ public sealed class FeedVideos(Engine engine)
             playing.Add(player);
             item.Mini = player;
         }
+    }
+
+    /// <summary>Всё зашифровано, и видео, которые этого ждали, могут играть. Правдой отвечает один раз.</summary>
+    public bool CanResume()
+    {
+        if (!isWaiting || engine.Importer.IsBusy) return false;
+        isWaiting = false;
+        return true;
     }
 
     /// <summary>Открыт просмотр или окно свернули: в ленте всё останавливается.</summary>
@@ -102,7 +113,7 @@ public sealed class FeedVideos(Engine engine)
     /// <summary>Просмотр закрыли. В ленте видео пойдёт дальше оттуда же.</summary>
     public void Remember(ItemModel item, TimeSpan place) => places[item.Id] = place;
 
-    private bool Fits(ItemModel item) => engine.Options.Current.FeedVideo == FeedVideo.Small && item.Card.Type == ItemType.Video && item.State != ItemState.Missing && !refused.Contains(item.Id)
+    private bool Fits(ItemModel item) => engine.Options.Current.FeedVideo == FeedVideo.Small && item.Card.Type == ItemType.Video && !item.IsVeiled && item.State != ItemState.Missing && !refused.Contains(item.Id)
         && (item.Card.Size <= Largest || item.Mini is not null || engine.Originals.IsHere(item.Card));
 
     internal void Refuse(MiniPlayer player)

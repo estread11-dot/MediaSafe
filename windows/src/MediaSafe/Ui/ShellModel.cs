@@ -161,6 +161,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         }
         RefreshBadges();
         RefreshStates();
+        if (Videos.CanResume()) OnPropertyChanged(nameof(Videos));
         OnPropertyChanged(nameof(Account));
         OnPropertyChanged(nameof(AccountInitial));
     }
@@ -295,6 +296,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         if (!items.TryGetValue((archive.ChatId, held.Card.Id), out var item)) items.Add((archive.ChatId, held.Card.Id), item = new ItemModel(loader, archive.ChatId, held.Card.Id));
         item.Show(held, archive.CategoryOf(held.Card) is { Length: > 0 } category ? archive.Categories[category].Card.Name : "");
+        item.IsVeiled = engine.Options.Current.HideVideos && held.Card.Type == ItemType.Video;
         return item;
     }
 
@@ -486,7 +488,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             ask(new NoteModel("Календарь", "Здесь пока ничего нет. Когда появятся материалы, в календаре будут видны дни, в которые вы их добавили."));
             return;
         }
-        var days = here.GroupBy(item => item.Added.Date).ToDictionary(day => day.Key, day => new DayContent(day.Count(), day.FirstOrDefault(item => item.IsVisual)));
+        var days = here.GroupBy(item => item.Added.Date).ToDictionary(day => day.Key, day => new DayContent(day.Count(), day.Where(item => item.IsVisual).MinBy(item => item.IsVeiled)));
         ask(new CalendarModel(days, from?.Day ?? days.Keys.Max(), DateTime.Today, day =>
         {
             GoToFeed();
