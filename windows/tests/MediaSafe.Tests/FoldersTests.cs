@@ -88,6 +88,34 @@ public sealed class FoldersTests : LabTests
         Assert.Equal(["Мой архив"], Directory.GetDirectories(Root).Select(Path.GetFileName));
     }
 
+    /// <summary>Программу обновили: папки версий 1.2 и 1.3 остаются теми же.</summary>
+    [Fact]
+    public async Task The_old_list_of_folders_is_understood()
+    {
+        var (device, chat) = await WithFolders();
+        device.Engine.AddCategory(chat.ChatId, "Лисы");
+        await Until(() => Directory.Exists(At("Лисы")), "папка категории");
+        // Папку назвали иначе, чем категорию: по одному имени её уже не узнать.
+        await Until(() => device.Engine.Folders.PathOf(chat.ChatId, device.Archive(chat).LiveCategories.Single().Id) == At("Лисы"), "папка записана");
+        var book = Path.Combine(device.Folder, "folders.bin");
+        await Task.Delay(500);
+        using (var key = device.Engine.Keys.Lease()!)
+        {
+            var links = new Work.FolderBook(book).Read(key).Links;
+            Assert.Equal(2, links.Length);
+            await device.Crash();
+            File.WriteAllBytes(book, Crypto.Sealer.Seal(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(links, Work.FolderJson.Default.ImmutableArrayFolderLink), key.For(Crypto.KeyPurpose.Catalog), "mediasafe/v1/folders"u8.ToArray()));
+        }
+        var fox = Put(At("Лисы"), "Лиса.jpg");
+        await device.Start();
+        Watch(device);
+        Assert.True(device.Engine.Keys.Unlock(Device.Password));
+        await Gone(fox);
+        Assert.Equal("Лисы", CategoryOf(device, chat, "Лиса.jpg"));
+        Assert.Equal(["Мой архив"], Directory.GetDirectories(Root).Select(Path.GetFileName));
+        Assert.Equal(["Лисы"], Directory.GetDirectories(At()).Select(Path.GetFileName));
+    }
+
     [Fact]
     public async Task While_telegram_deletes_messages_by_itself_the_files_stay()
     {
