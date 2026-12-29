@@ -1,5 +1,12 @@
 package com.mediasafe.app.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -31,6 +38,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,7 +57,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -54,6 +64,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -61,6 +72,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +84,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mediasafe.app.R
+import com.mediasafe.app.storage.Section
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.DocName
 import com.mediasafe.app.vault.ItemType
@@ -79,6 +94,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,17 +121,22 @@ fun rememberFates(model: AppModel, archives: List<Archive>): Fates {
 }
 
 /**
- * Лента, как в чате Telegram: старое вверху, новое внизу. Список перевёрнут, поэтому открывается он сразу на
- * самом новом и сам держится за низ.
+ * Лента, как в канале Telegram: старое вверху, новое внизу, над каждым сообщением название. Список перевёрнут,
+ * поэтому открывается он сразу на самом новом и сам держится за низ.
+ *
+ * @param insets сколько места сверху и снизу занимают плавающие плашки: лента проходит под ними.
  */
 @Composable
-fun FeedList(model: AppModel, archives: List<Archive>, chatId: Long?, category: String?, modifier: Modifier = Modifier) {
+fun FeedList(model: AppModel, archives: List<Archive>, chatId: Long?, category: String?, section: Section, insets: PaddingValues, modifier: Modifier = Modifier) {
     val search = model.search.orEmpty()
     val today = LocalDate.now()
-    val laid by produceState<Laid?>(null, archives, chatId, category, search, today) {
+    val options by model.engine.options.state.collectAsStateWithLifecycle()
+    val grouped = options.groupPictures
+    val laid by produceState<Laid?>(null, archives, chatId, category, section, search, grouped, today) {
         value = withContext(Dispatchers.Default) {
-            val tiles = Shelves.find(archives, chatId.takeIf { search.isBlank() }, category.takeIf { search.isBlank() }, search, today)
-            Laid(listOf(chatId, category, search), Feed.lay(tiles, named = category == null || search.isNotBlank(), today).asReversed(), tiles)
+            val whole = search.isBlank()
+            val tiles = Shelves.find(archives, chatId.takeIf { whole }, category.takeIf { whole }, search, if (whole) section else Section.ALL, today)
+            Laid(listOf(chatId, category, section, search), Feed.lay(tiles, grouped, today).asReversed(), tiles)
         }
     }
     val fates = rememberFates(model, archives)
@@ -127,10 +148,16 @@ fun FeedList(model: AppModel, archives: List<Archive>, chatId: Long?, category: 
     // Кто стоит внизу, тот и дальше видит самое новое. Кто листает старое, того новое не сбивает.
     var stick by remember { mutableStateOf(true) }
     var place by remember { mutableStateOf<Any?>(null) }
-    LaunchedEffect(state) { snapshotFlow { state.isScrollInProgress }.collect { going -> if (!going) stick = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset < 80 } }
+    fun isLow() = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset < 80
+    LaunchedEffect(state) { snapshotFlow { state.isScrollInProgress }.collect { going -> if (!going) stick = isLow() } }
+    // Снимки собрали в альбомы или разложили по одному: нижнее сообщение на экране должно остаться тем же.
+    var kept by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(grouped) { kept = shown?.rows?.drop(state.firstVisibleItemIndex)?.firstNotNullOfOrNull { (it as? FeedRow.Message)?.tiles?.last()?.key } }
     LaunchedEffect(shown) {
         if (shown == null || shown.rows.isEmpty()) return@LaunchedEffect
-        if (place != shown.place || stick) state.scrollToItem(0)
+        val same = kept?.let { key -> shown.rows.indexOfFirst { row -> row is FeedRow.Message && row.tiles.any { it.key == key } } } ?: -1
+        kept = null
+        if (place != shown.place || stick) state.scrollToItem(0) else if (same >= 0) state.scrollToItem(same)
         place = shown.place
     }
 
@@ -145,8 +172,10 @@ fun FeedList(model: AppModel, archives: List<Archive>, chatId: Long?, category: 
         }
         if (index !in shown.rows.indices) return@LaunchedEffect
         stick = false
-        // Список растёт снизу вверх, поэтому нужная строка отодвигается от низа почти на весь экран.
-        state.scrollToItem(index, with(density) { 44.dp.roundToPx() } - state.layoutInfo.viewportSize.height)
+        // Список растёт снизу вверх, поэтому нужная строка отодвигается от низа: дата почти под самую шапку, а материал
+        // так, чтобы картинка была видна целиком.
+        val room = snapshotFlow { state.layoutInfo.run { viewportSize.height - beforeContentPadding - afterContentPadding } }.first { it > 0 }
+        state.scrollToItem(index, if (leap is Leap.ToDay) with(density) { 44.dp.roundToPx() } - room else -room / 4)
         model.leap = null
         found = (leap as? Leap.ToItem)?.let { shown.rows[index].key }
         if (found != null) scope.launch {
@@ -156,31 +185,59 @@ fun FeedList(model: AppModel, archives: List<Archive>, chatId: Long?, category: 
     }
 
     val bounds = remember { HashMap<String, LayoutCoordinates>() }
+    val share = rememberShare(model)
+    var lifted by remember { mutableStateOf(false) }
     Videos(model, state, shown, bounds)
     BoxWithConstraints(modifier.fillMaxSize()) {
         FeedBack(model)
-        // На повёрнутом телефоне снимок не должен быть выше экрана.
+        // На повёрнутом телефоне снимок не должен быть выше экрана. Справа остаётся место для круглой кнопки и ползунка.
         val tall = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
-        val widest = minOf(maxWidth - 64.dp, tall / 2).coerceIn(200.dp, 400.dp)
+        val widest = minOf(maxWidth - 78.dp, tall / 2).coerceIn(200.dp, 420.dp)
         if (shown == null) return@BoxWithConstraints
-        if (shown.rows.isEmpty()) return@BoxWithConstraints Empty(model, archives, chatId, search)
+        if (shown.rows.isEmpty()) return@BoxWithConstraints Empty(model, archives, chatId, section, search)
         val inOrder = remember(shown) { shown.rows.asReversed().filterIsInstance<FeedRow.Message>().flatMap { it.tiles } }
-        LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(top = 40.dp, bottom = 6.dp), reverseLayout = true) {
+        val (above, below) = insets.calculateTopPadding() to insets.calculateBottomPadding()
+        LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(top = above + 6.dp, bottom = below + 4.dp), reverseLayout = true) {
             items(shown.rows, key = { it.key }, contentType = { row -> (row as? FeedRow.Message)?.isPicture }) { row ->
                 when (row) {
                     is FeedRow.Day -> Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), Alignment.Center) { DayPill(model, row.text) { model.ask(Dialog.Calendar(shown.tiles, row.day)) } }
-                    is FeedRow.Message -> MessageBox(model, row, widest, fates, bounds, archives, row.key == found, inOrder)
+                    is FeedRow.Message -> MessageBox(model, row, widest, options.textSize, fates, bounds, archives, row.key == found, inOrder, share)
                 }
             }
         }
-        FloatingDay(model, state, shown, Modifier.align(Alignment.TopCenter))
+        if (above > 0.dp) FeedEdges(model, above, below)
+        Lift(state, insets) { held ->
+            lifted = held
+            if (!held) stick = isLow()
+        }
+        FloatingDay(model, state, shown, lifted, Modifier.align(Alignment.TopCenter).padding(top = above))
         val low by remember { derivedStateOf { state.firstVisibleItemIndex > 1 } }
-        AnimatedVisibility(low, Modifier.align(Alignment.BottomEnd).padding(12.dp), fadeIn(), fadeOut()) {
-            Box(Modifier.shadow(4.dp, CircleShape).size(44.dp).background(skin.box, CircleShape).clip(CircleShape).clickable(role = Role.Button) { scope.launch { stick = true; state.scrollToItem(0) } }, Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_down), "К самому новому", Modifier.size(26.dp), skin.sub)
-            }
+        AnimatedVisibility(low, Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = below + 10.dp), fadeIn(), fadeOut()) {
+            RoundAction(R.drawable.ic_down, "К самому новому", tint = skin.sub) { scope.launch { stick = true; state.scrollToItem(0) } }
         }
     }
+}
+
+/** Что делает круглая кнопка рядом с сообщением: сохраняет обычную копию, а у текста копирует его. */
+@Composable
+private fun rememberShare(model: AppModel): (List<Tile>) -> Unit {
+    val context = LocalContext.current
+    var wanted by remember { mutableStateOf(emptyList<Tile>()) }
+    val file = rememberLauncherForActivityResult(CreateNamed) { uri -> wanted.firstOrNull()?.let { tile -> if (uri != null) SavePlace(context).file(model, tile.item, tile.chatId, uri) } }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree -> if (tree != null && wanted.isNotEmpty()) SavePlace(context).folder(model, wanted.map { it.item }, wanted[0].chatId, tree) }
+    return { tiles ->
+        wanted = tiles
+        if (tiles[0].item.isNote) model.copyText(tiles) else {
+            model.app.goingAway()
+            if (tiles.size == 1) file.launch(tiles[0].item.mime to tiles[0].item.name) else folder.launch(null)
+        }
+    }
+}
+
+/** Спрашивает, куда положить файл. Вид файла известен только в момент нажатия. */
+private object CreateNamed : ActivityResultContract<Pair<String, String>, Uri?>() {
+    override fun createIntent(context: Context, input: Pair<String, String>) = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(input.first).putExtra(Intent.EXTRA_TITLE, input.second)
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? = intent.takeIf { resultCode == Activity.RESULT_OK }?.data
 }
 
 /** Видео играют, когда лента остановилась. */
@@ -218,12 +275,17 @@ private fun Videos(model: AppModel, state: LazyListState, shown: Laid?, bounds: 
 }
 
 @Composable
-private fun BoxScope.Empty(model: AppModel, archives: List<Archive>, chatId: Long?, search: String) {
+private fun BoxScope.Empty(model: AppModel, archives: List<Archive>, chatId: Long?, section: Section, search: String) {
     val complete = chatId == null || archives.firstOrNull { it.chatId == chatId }?.isComplete != false
     Column(Modifier.align(Alignment.Center).padding(36.dp).background(pillColor(model), RoundedCornerShape(18.dp)).padding(26.dp, 22.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
         Logo(72.dp)
         Text(
-            if (search.isNotBlank()) "Ничего не нашлось" else if (!complete) "Читаю каталог…" else "Здесь пока пусто.\nДобавьте файлы или снимите что-нибудь камерой.",
+            when {
+                search.isNotBlank() -> "Ничего не нашлось"
+                !complete -> "Читаю каталог…"
+                section != Section.ALL -> "В разделе «${section.title}» здесь пока пусто."
+                else -> "Здесь пока пусто.\nНапишите сообщение, добавьте файлы или снимите что-нибудь камерой."
+            },
             color = Color.White, fontSize = 15.sp, lineHeight = 20.sp, textAlign = TextAlign.Center,
         )
     }
@@ -237,11 +299,12 @@ private fun DayPill(model: AppModel, text: String, onClick: () -> Unit) = Text(
 
 /** Дата верхнего сообщения. Видна, пока листают, и ещё немного после. */
 @Composable
-private fun FloatingDay(model: AppModel, state: LazyListState, shown: Laid, modifier: Modifier) {
-    val top by remember(shown) { derivedStateOf { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let(shown.rows::getOrNull) } }
+private fun FloatingDay(model: AppModel, state: LazyListState, shown: Laid, lifted: Boolean, modifier: Modifier) {
+    // Верхнее сообщение — то, что выглядывает из-под шапки, а не то, что целиком за ней.
+    val top by remember(shown) { derivedStateOf { state.layoutInfo.run { visibleItemsInfo.lastOrNull { it.offset < viewportEndOffset - afterContentPadding } }?.index?.let(shown.rows::getOrNull) } }
     var recent by remember { mutableStateOf(false) }
-    LaunchedEffect(state.isScrollInProgress) {
-        if (state.isScrollInProgress) recent = true else {
+    LaunchedEffect(state.isScrollInProgress, lifted) {
+        if (state.isScrollInProgress || lifted) recent = true else {
             delay(1400)
             recent = false
         }
@@ -250,50 +313,102 @@ private fun FloatingDay(model: AppModel, state: LazyListState, shown: Laid, modi
     AnimatedVisibility(recent && day != null, modifier.padding(top = 8.dp), fadeIn(), fadeOut()) { if (day != null) DayPill(model, Words.day(day)) { model.ask(Dialog.Calendar(shown.tiles, day)) } }
 }
 
+/** Сообщение, как в канале: белое, слева, с названием наверху и круглой кнопкой сбоку. */
 @Composable
-private fun MessageBox(model: AppModel, row: FeedRow.Message, widest: Dp, fates: Fates, bounds: HashMap<String, LayoutCoordinates>, archives: List<Archive>, found: Boolean, all: List<Tile>) {
+private fun MessageBox(model: AppModel, row: FeedRow.Message, widest: Dp, textSize: Int, fates: Fates, bounds: HashMap<String, LayoutCoordinates>, archives: List<Archive>, found: Boolean, all: List<Tile>, share: (List<Tile>) -> Unit) {
     val glow by animateColorAsState(if (found) skin.accent.copy(alpha = 0.3f) else Color.Transparent, label = "found")
     val bubble = skin.bubble
-    Row(Modifier.fillMaxWidth().background(glow).padding(top = 1.5.dp, bottom = if (row.isLast) 5.dp else 1.5.dp), Arrangement.End, Alignment.Bottom) {
-        Column(Modifier.clip(RoundedCornerShape(15.dp, 15.dp, if (row.isLast) 0.dp else 6.dp, 15.dp)).background(bubble)) {
-            if (row.showsName) {
-                val first = row.tiles[0]
-                val held = archives.firstOrNull { it.chatId == first.chatId }?.categories?.get(first.item.category)
-                Row(Modifier.widthIn(max = widest).padding(start = 9.dp, end = 12.dp, top = 6.dp, bottom = 3.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-                    CategoryFace(model, first.chatId, held, 20.dp)
-                    Text(first.category, color = skin.bubbleSub, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (row.isPicture) Pictures(model, row, widest, fates, bounds, all) else Plain(model, row, widest, fates, all)
-        }
-        // Хвостик, как у сообщений Telegram.
-        Canvas(Modifier.size(9.dp, 13.dp)) {
-            if (row.isLast) drawPath(Path().apply {
-                lineTo(0f, size.height)
+    val first = row.tiles[0]
+    val archive = archives.firstOrNull { it.chatId == first.chatId }
+    Row(Modifier.fillMaxWidth().background(glow).padding(start = 3.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.Bottom) {
+        // Хвостик, как у сообщений Telegram. У картинки без подписи его нет.
+        val bare = row.isPicture && first.item.comment.isEmpty()
+        Canvas(Modifier.size(8.dp, 13.dp)) {
+            if (!bare) drawPath(Path().apply {
+                moveTo(size.width, 0f)
                 lineTo(size.width, size.height)
-                cubicTo(size.width * 0.45f, size.height * 0.92f, size.width * 0.08f, size.height * 0.5f, 0f, 0f)
+                lineTo(0f, size.height)
+                cubicTo(size.width * 0.55f, size.height * 0.92f, size.width * 0.92f, size.height * 0.5f, size.width, 0f)
                 close()
             }, bubble)
         }
+        Column(Modifier.clip(RoundedCornerShape(17.dp, 17.dp, 17.dp, if (bare) 17.dp else 0.dp)).background(bubble)) {
+            val layout = if (row.isPicture) remember(row.tiles, widest) { Mosaic.lay(row.tiles.map { it.ratio }, widest.value) } else null
+            // Над каждым стоит название категории, а без неё название группы.
+            val own = first.category.ifEmpty { archive?.title.orEmpty() }
+            Text(
+                own, Modifier.then(if (layout != null) Modifier.width(layout.width.dp) else Modifier.widthIn(max = widest)).padding(12.dp, 6.dp, 12.dp, if (row.isPicture) 6.dp else 1.dp),
+                color = if (first.category.isEmpty()) inkOf(first.chatId) else inkOf(first.item.category), fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            when {
+                layout != null -> Pictures(model, row, layout, textSize, fates, bounds, all)
+                row.isNote -> NoteText(model, row, widest, textSize, fates)
+                else -> Plain(model, row, widest, textSize, fates, all)
+            }
+        }
+        if (model.picked.isEmpty()) Box(
+            Modifier.padding(start = 7.dp).size(35.dp).clip(CircleShape).background(pillColor(model)).clickable(role = Role.Button) { share(row.tiles) }, Alignment.Center,
+        ) { Icon(painterResource(if (row.isNote) R.drawable.ic_copy else R.drawable.ic_save), if (row.isNote) "Скопировать текст" else "Сохранить обычную копию", Modifier.size(19.dp), Color.White) }
     }
 }
 
 @Composable
-private fun Pictures(model: AppModel, row: FeedRow.Message, widest: Dp, fates: Fates, bounds: HashMap<String, LayoutCoordinates>, all: List<Tile>) {
-    val layout = remember(row.tiles, widest) { Mosaic.lay(row.tiles.map { it.ratio }, widest.value) }
+private fun Pictures(model: AppModel, row: FeedRow.Message, layout: Mosaic.Layout, textSize: Int, fates: Fates, bounds: HashMap<String, LayoutCoordinates>, all: List<Tile>) {
     val caption = row.tiles[0].item.comment
-    val (above, below) = (if (row.showsName) 3.dp else 12.5.dp) to (if (caption.isEmpty()) 12.5.dp else 3.dp)
-    Box(Modifier.padding(3.dp).size(layout.width.dp, layout.height.dp).clip(RoundedCornerShape(above, above, if (row.isLast && caption.isEmpty()) 3.dp else below, below))) {
+    Box(Modifier.size(layout.width.dp, layout.height.dp)) {
         row.tiles.forEachIndexed { i, tile ->
             val place = layout.places[i]
             // Одиночный снимок и пара в ряду достаточно крупные, чтобы показать их резче миниатюры.
             PictureTile(model, tile, fates.of(tile), Modifier.offset(place.x.dp, place.y.dp).size(place.width.dp, place.height.dp), place.width > 130, bounds, all)
         }
-        if (caption.isEmpty()) Row(Modifier.align(Alignment.BottomEnd).padding(6.dp).background(Color(0x73000000), CircleShape).padding(8.dp, 2.dp), verticalAlignment = Alignment.CenterVertically) { TimeMark(row.time, fates.worst(row.tiles), Color.White) }
+        if (caption.isEmpty()) Row(Modifier.align(Alignment.BottomEnd).padding(7.dp).background(Color(0x73000000), CircleShape).padding(8.dp, 2.dp), verticalAlignment = Alignment.CenterVertically) { TimeMark(row.time, fates.worst(row.tiles), Color.White) }
     }
-    if (caption.isNotEmpty()) Row(Modifier.width((layout.width + 6).dp).padding(start = 11.dp, end = 9.dp, top = 2.dp, bottom = 6.dp), Arrangement.SpaceBetween, Alignment.Bottom) {
-        Text(caption, Modifier.weight(1f, fill = false), color = skin.ink, fontSize = 15.5.sp, lineHeight = 20.sp)
-        Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) { TimeMark(row.time, fates.worst(row.tiles), skin.bubbleSub) }
+    if (caption.isNotEmpty()) TimedText(caption, textSize, row.time, fates.worst(row.tiles), Modifier.width(layout.width.dp).padding(12.dp, 6.dp, 10.dp, 7.dp))
+}
+
+/** Текст, а в конце последней строки время. Если там тесно, время уходит на строку ниже. */
+@Composable
+fun TimedText(text: String, size: Int, time: String, fate: Fate, modifier: Modifier) {
+    // Место для времени держит пустая вставка в самом конце текста, а само время лежит поверх неё. Крупные буквы Android
+    // увеличивает слабее мелких, поэтому ширина считается от размера самих цифр.
+    val room = with(LocalDensity.current) { (12.sp.toPx() * 2.8f + 25.dp.toPx()).toSp() }
+    val whole = remember(text) {
+        buildAnnotatedString {
+            append(text)
+            appendInlineContent("time", " ")
+        }
+    }
+    Box(modifier) {
+        Text(
+            whole, color = skin.ink, fontSize = size.sp, lineHeight = (size * 1.3f).sp,
+            inlineContent = remember(room) { mapOf("time" to InlineTextContent(Placeholder(room, 13.sp, PlaceholderVerticalAlign.TextBottom)) {}) },
+        )
+        Row(Modifier.align(Alignment.BottomEnd), verticalAlignment = Alignment.CenterVertically) { TimeMark(time, fate, skin.sub) }
+    }
+}
+
+/** Текстовое сообщение. Нажатие открывает то же меню, что и в Telegram. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NoteText(model: AppModel, row: FeedRow.Message, widest: Dp, textSize: Int, fates: Fates) {
+    val tile = row.tiles[0]
+    val chosen = model.picked.containsKey(tile.key)
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        TimedText(
+            tile.item.comment.ifEmpty { tile.item.name }, textSize, row.time, fates.of(tile),
+            Modifier.widthIn(min = 96.dp, max = widest).combinedClickable(onLongClick = { model.toggle(tile) }) { if (model.picked.isEmpty()) menu = true else model.toggle(tile) }
+                .background(if (chosen) Color(0x3340A7E3) else Color.Transparent).padding(12.dp, 0.dp, 10.dp, 7.dp).semantics { selected = chosen },
+        )
+        DropdownMenu(menu, { menu = false }) {
+            @Composable
+            fun line(icon: Int, text: String, ink: Color = skin.ink, work: () -> Unit) = DropdownMenuItem({ Text(text, color = ink) }, { menu = false; work() }, leadingIcon = { Icon(painterResource(icon), null, Modifier.size(22.dp), if (ink == skin.ink) skin.sub else ink) })
+            line(R.drawable.ic_copy, "Скопировать") { model.copyText(listOf(tile)) }
+            line(R.drawable.ic_edit, "Изменить") { model.ask(Dialog.Edit(tile)) }
+            line(R.drawable.ic_folder, "Переместить") { model.ask(Dialog.Move(listOf(tile))) }
+            line(R.drawable.ic_check, "Выбрать") { model.toggle(tile) }
+            line(R.drawable.ic_delete, "Удалить", skin.red) { model.askToDelete(listOf(tile)) }
+        }
     }
 }
 
@@ -366,7 +481,7 @@ private fun BoxScope.Picking(model: AppModel, tile: Tile) {
 /** Звук или другой файл: кружок, название и размер. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Plain(model: AppModel, row: FeedRow.Message, widest: Dp, fates: Fates, all: List<Tile>) {
+private fun Plain(model: AppModel, row: FeedRow.Message, widest: Dp, textSize: Int, fates: Fates, all: List<Tile>) {
     val tile = row.tiles[0]
     val fate = fates.of(tile)
     val music by model.app.music.view.collectAsStateWithLifecycle()
@@ -374,17 +489,17 @@ private fun Plain(model: AppModel, row: FeedRow.Message, widest: Dp, fates: Fate
     val isPlaying = isCurrent && music?.isPlaying == true
     val chosen = model.picked.containsKey(tile.key)
     Row(
-        Modifier.widthIn(min = 210.dp, max = widest).combinedClickable(onLongClick = { model.toggle(tile) }) { model.press(tile, all) }.background(if (chosen) Color(0x3340A7E3) else Color.Transparent).padding(start = 9.dp, end = 9.dp, top = 8.dp, bottom = 6.dp).semantics { selected = chosen },
+        Modifier.widthIn(min = 220.dp, max = widest).combinedClickable(onLongClick = { model.toggle(tile) }) { model.press(tile, all) }.background(if (chosen) Color(0x3340A7E3) else Color.Transparent).padding(start = 11.dp, end = 10.dp, top = 5.dp, bottom = 7.dp).semantics { selected = chosen },
     ) {
-        Box(Modifier.size(46.dp).background(if (chosen) skin.accent else skin.bubbleAccent, CircleShape), Alignment.Center) {
-            val icon = if (chosen) R.drawable.ic_check else if (tile.item.type != ItemType.AUDIO) tile.item.type.icon else if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
-            if (fate == Fate.Stored || chosen || isCurrent) Icon(painterResource(icon), if (isPlaying) "Пауза" else null, Modifier.size(26.dp), Color.White) else Mark(fate, 46)
+        Box(Modifier.size(48.dp).background(skin.accent, CircleShape), Alignment.Center) {
+            val icon = if (chosen) R.drawable.ic_check else if (tile.item.type != ItemType.AUDIO) tile.item.icon else if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+            if (fate == Fate.Stored || chosen || isCurrent) Icon(painterResource(icon), if (isPlaying) "Пауза" else null, Modifier.size(26.dp), Color.White) else Mark(fate, 48)
         }
         Column(Modifier.weight(1f, fill = false).padding(start = 11.dp)) {
-            Text(tile.title, color = if (isCurrent) skin.link else skin.ink, fontSize = 15.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(tile.title, color = if (isCurrent) skin.link else skin.ink, fontSize = textSize.sp, lineHeight = (textSize * 1.28f).sp, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text((if (tile.item.seconds > 0) Words.length(tile.item.seconds) + ", " else "") + Words.size(tile.item.size), Modifier.weight(1f, fill = false).padding(end = 16.dp), color = skin.bubbleSub, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1)
-                TimeMark(row.time, fate, skin.bubbleSub)
+                Text((if (tile.item.seconds > 0) Words.length(tile.item.seconds) + ", " else "") + Words.size(tile.item.size), Modifier.weight(1f, fill = false).padding(end = 16.dp), color = skin.sub, fontSize = 13.5.sp, lineHeight = 18.sp, maxLines = 1)
+                TimeMark(row.time, fate, skin.sub)
             }
         }
     }

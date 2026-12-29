@@ -204,6 +204,38 @@ class Packer(
         }
     }
 
+    /** Текстовое сообщение. Текст лежит и внутри файла, и в карточке, а показывается тот, что в карточке: после правки он новее. */
+    fun write(chatId: Long, category: String, text: String): ItemCard {
+        val key = checkNotNull(lock.lease()) { "Архив заперт" }
+        val (content, fingerprint) = key.of(KeyPurpose.CONTENT) to key.of(KeyPurpose.FINGERPRINT)
+        val data = text.toByteArray()
+        val card = DocName.card(DocName.newId())
+        val place = outbox.draft(card.id)
+        try {
+            room(place, data.size.toLong())
+            val name = DocName.data(DocName.newId(), 0)
+            val closed = Sealed.seal(data, content, name.bound(1))
+            SafeFile.write(File(place, name.toString()), closed)
+            val now = serverNow()
+            val item = ItemCard(
+                id = name.id, at = now.here(), added = now.here(), created = now.here(), name = ItemCard.NOTE_NAME, mime = ItemCard.NOTE_MIME, size = data.size.toLong(), part = partSize,
+                category = category, comment = text, print = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(fingerprint, "HmacSHA256")) }.doFinal(data).joinToString("") { "%02x".format(it) },
+            )
+            val files = listOf(ShipmentFile(name.toString(), closed.size.toLong()), write(place, card, item, ByteArray(0), key))
+            val home = outbox.accept(Shipment(card.id, chatId, now.toEpochMilli(), files, about = item.id), place)
+            catalog.change(home) { it.with(item, card.toString()) }
+            return item
+        } catch (e: IOException) {
+            outbox.abandon(card.id)
+            throw e
+        } finally {
+            key.erase()
+            content.fill(0)
+            fingerprint.fill(0)
+            data.fill(0)
+        }
+    }
+
     /** Отправляет исправленную карточку: новое название, категорию или комментарий. Номер правки приложение увеличит само. */
     fun send(chatId: Long, card: Card, thumb: ByteArray = ByteArray(0)) {
         val key = checkNotNull(lock.lease()) { "Архив заперт" }

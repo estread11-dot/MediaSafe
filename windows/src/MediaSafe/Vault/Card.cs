@@ -35,6 +35,21 @@ public sealed record ItemCard : Card
 
     [JsonIgnore] public bool IsNote => Mime == NoteMime;
 
+    /// <summary>Длиннее сообщения не бывают, как и в самом Telegram.</summary>
+    public const int LongestNote = 4096;
+
+    /// <summary>Делит длинный текст на сообщения. Знак, который занимает две буквы, пополам не режется.</summary>
+    public static IEnumerable<string> PartsOf(string text)
+    {
+        for (var from = 0; from < text.Length;)
+        {
+            var to = Math.Min(from + LongestNote, text.Length);
+            if (to < text.Length && char.IsHighSurrogate(text[to - 1])) to--;
+            yield return text[from..to];
+            from = to;
+        }
+    }
+
     public string Kind { get; set; } = "item";
     public required string Name { get; set; }
     public ItemType Type { get; set; } = ItemType.File;

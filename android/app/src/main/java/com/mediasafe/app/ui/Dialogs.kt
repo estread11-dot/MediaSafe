@@ -66,6 +66,7 @@ import com.mediasafe.app.telegram.Refusal
 import com.mediasafe.app.telegram.TdError
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.CategoryCard
+import com.mediasafe.app.vault.ItemCard
 import com.mediasafe.app.work.ReserveView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,6 +96,7 @@ fun Dialogs(model: AppModel) {
             }
             Dialog.Privacy -> DialogBox("Что видит Telegram", close, { TextAction("Понятно", onClick = close) }) { Privacy() }
             Dialog.Recovery -> RecoveryBox(model, close)
+            Dialog.Link -> LinkBox(model, close)
             Dialog.Password -> PasswordBox(model, close)
             is Dialog.Saving -> DialogBox("Сохраняю обычную копию", close, { TextAction("Отмена", onClick = close) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         }
@@ -260,7 +262,7 @@ private fun InsuranceBox(model: AppModel, close: () -> Unit) {
     }
 }
 
-private fun insuranceState(insured: Boolean, view: ReserveView): String {
+fun insuranceState(insured: Boolean, view: ReserveView): String {
     val trouble = view.trouble
     return when {
         !insured -> "Не застрахована"
@@ -310,6 +312,18 @@ private fun EditBox(model: AppModel, tile: Tile, close: () -> Unit) {
     var category by remember { mutableStateOf(archive.categoryOf(item)) }
     var date by remember { mutableStateOf(Words.typed(item.created)) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(item.mime)) { uri -> uri?.let { SavePlace(context).file(model, item, tile.chatId, it) } }
+    // У сообщения есть только текст и категория: показывается то, что в комментарии.
+    if (item.isNote) return DialogBox("Сообщение", { if (!doing.busy) close() }, {
+        TextAction("Отмена", enabled = !doing.busy, onClick = close)
+        TextAction("Сохранить", enabled = !doing.busy) {
+            if (comment.isBlank()) doing.error = "Напишите что-нибудь."
+            else scope.launch { if (doing.run { model.edit(fresh, item.name, category, comment.trim(), item.created) }) close() }
+        }
+    }) {
+        Field(comment, "Текст", lines = 12) { comment = it.take(ItemCard.LONGEST_NOTE) }
+        ShelfChoice(listOf(archive), archive.chatId, category) { _, id -> category = id }
+        Progress(doing)
+    }
     DialogBox("Сведения", { if (!doing.busy) close() }, {
         TextAction("Отмена", enabled = !doing.busy, onClick = close)
         TextAction("Сохранить", enabled = !doing.busy) {
@@ -324,7 +338,7 @@ private fun EditBox(model: AppModel, tile: Tile, close: () -> Unit) {
     }) {
         Note(
             listOf(
-                item.type.title.lowercase(), Words.size(item.size), if (item.width > 0) "${item.width} на ${item.height}" else "", if (item.seconds > 0) "длится ${Words.length(item.seconds)}" else "",
+                item.kind.lowercase(), Words.size(item.size), if (item.width > 0) "${item.width} на ${item.height}" else "", if (item.seconds > 0) "длится ${Words.length(item.seconds)}" else "",
             ).filter { it.isNotEmpty() }.joinToString(),
         )
         Field(name, "Название", lines = 3) { name = it.take(250) }
@@ -345,7 +359,7 @@ private fun MoveBox(model: AppModel, tiles: List<Tile>, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val archive = model.engine.catalog.find(tiles.first().chatId) ?: return
     if (tiles.any { it.chatId != archive.chatId }) return DialogBox("Материалы из разных групп", close) { Note("Перемещать можно только материалы одной группы: у каждой свои категории.", color = skin.ink) }
-    DialogBox(if (tiles.size == 1) "Переместить «${tiles[0].item.name}»" else "Переместить ${Words.items(tiles.size)}", { if (!doing.busy) close() }, { TextAction("Отмена", enabled = !doing.busy, onClick = close) }) {
+    DialogBox(if (tiles.size == 1) (if (tiles[0].item.isNote) "Переместить сообщение" else "Переместить «${tiles[0].item.name}»") else "Переместить ${Words.items(tiles.size)}", { if (!doing.busy) close() }, { TextAction("Отмена", enabled = !doing.busy, onClick = close) }) {
         for ((id, name) in listOf("" to "Без категории") + archive.liveCategories.map { it.id to it.name }) {
             Row(Modifier.fillMaxWidth().clickable(!doing.busy, role = Role.Button) {
                 scope.launch {
@@ -416,6 +430,7 @@ private fun Privacy() {
     Note("Шифрование: AES-256-GCM, ключ из пароля получается через Argon2id. Это общепринятые способы, своих мы не придумывали.")
 }
 
+/** Ключ восстановления: файл, который открывает архив на новом телефоне или компьютере. */
 @Composable
 private fun RecoveryBox(model: AppModel, close: () -> Unit) {
     val doing = remember { Doing() }
@@ -424,50 +439,79 @@ private fun RecoveryBox(model: AppModel, close: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(false) }
-    val remembered = { model.engine.options.update { it.copy(keySaved = true) } }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) if (saveRecovery(context, uri, text)) {
             saved = true
-            remembered()
+            model.engine.options.update { it.copy(keySaved = true) }
         } else {
             doing.error = "Файл не записался. Попробуйте другое место."
         }
     }
     HideFromScreenshots(!com.mediasafe.app.BuildConfig.DEBUG)
+    if (saved) return DialogBox("Ключ сохранён", close, { TextAction("Понятно", onClick = close) }) {
+        Note("Держите файл в надёжном месте, отдельно от телефона и от записанного пароля.", color = skin.ink)
+    }
     // Пароль проверяется, чтобы ключ не достался тому, кому вы на минуту дали телефон.
-    val show = {
+    val save = {
         scope.launch {
             doing.run {
-                val fits = withContext(Dispatchers.Default) { model.engine.lock.isRight(password).also { if (it) text = model.engine.lock.export(password) } }
-                if (!fits) doing.error = "Пароль не подошёл."
+                text = withContext(Dispatchers.Default) { if (model.engine.lock.isRight(password)) model.engine.lock.export(password) else "" }
+                if (text.isEmpty()) doing.error = "Пароль не подошёл." else {
+                    model.app.goingAway()
+                    saver.launch(KEY_FILE)
+                }
             }
         }
         Unit
     }
-    if (text.isEmpty()) return DialogBox("Ключ восстановления", close, {
+    DialogBox("Ключ восстановления", close, {
         TextAction("Отмена", onClick = close)
-        TextAction("Показать", enabled = !doing.busy, onClick = show)
+        TextAction("Сохранить файл", enabled = !doing.busy, onClick = save)
     }) {
-        Note("Он открывает архив на другом устройстве: на компьютере или на новом телефоне. Ключ зашифрован паролем архива, и без пароля он бесполезен.", color = skin.ink)
-        SecretField(password, "Пароль архива", onDone = show) { password = it }
+        Note("Это файл. Он открывает архив на компьютере или новом телефоне, если с этим что-то случится. Файл зашифрован паролем архива, и без пароля он бесполезен.", color = skin.ink)
+        SecretField(password, "Пароль архива", onDone = save) { password = it }
         Progress(doing)
     }
-    DialogBox("Ключ восстановления", close, {
-        TextAction("Код прочитан") {
-            remembered()
+}
+
+/** Код, по которому подключится другой телефон: в нём зашифровано всё, что иначе пришлось бы набирать. */
+@Composable
+private fun LinkBox(model: AppModel, close: () -> Unit) {
+    val doing = remember { Doing() }
+    val scope = rememberCoroutineScope()
+    var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    HideFromScreenshots(!com.mediasafe.app.BuildConfig.DEBUG)
+    val show = {
+        scope.launch {
+            doing.run {
+                val text = withContext(Dispatchers.Default) { model.engine.link(password) }
+                if (text == null) doing.error = "Пароль не подошёл." else code = text
+            }
+        }
+        Unit
+    }
+    if (code.isEmpty()) return DialogBox("Подключить другой телефон", close, {
+        TextAction("Отмена", onClick = close)
+        TextAction("Показать код", enabled = !doing.busy, onClick = show)
+    }) {
+        Note("Здесь появится код. Другой телефон прочитает его камерой и сам узнает всё, что нужно: api_id и api_hash, ваш номер, ключ архива и группу.", color = skin.ink)
+        SecretField(password, "Пароль архива", onDone = show) { password = it }
+        Note("Код зашифрован этим паролем и через интернет не идёт. Но показывать его посторонним всё равно не стоит.")
+        Progress(doing)
+    }
+    DialogBox("Подключить другой телефон", close, {
+        TextAction("Готово") {
+            // Ключ теперь есть на двух устройствах, и напоминать о нём незачем.
+            model.engine.options.update { it.copy(keySaved = true) }
             close()
         }
-        TextAction("Сохранить файл") {
-            model.app.goingAway()
-            saver.launch(KEY_FILE)
-        }
     }) {
-        val code = remember(text) { qr(text) }
-        Image(code.asImageBitmap(), "Код для другого телефона", Modifier.align(Alignment.CenterHorizontally).size(240.dp).background(Color.White, RoundedCornerShape(10.dp)).padding(8.dp), filterQuality = FilterQuality.None)
-        Note("Другой телефон прочитает этот код камерой: на вопрос об архиве ответьте на нём «Да, на компьютере или другом телефоне». Понадобится пароль архива.", color = skin.ink)
-        Note("Для компьютера и на случай поломки сохраните файл и держите его в надёжном месте, отдельно от записанного пароля.", color = skin.ink)
-        if (saved) Note("Ключ сохранён.", color = skin.green)
-        ErrorText(doing.error)
+        val picture = remember(code) { qr(code) }
+        Image(picture.asImageBitmap(), "Код для другого телефона", Modifier.align(Alignment.CenterHorizontally).size(272.dp).background(Color.White, RoundedCornerShape(10.dp)).padding(6.dp), filterQuality = FilterQuality.None)
+        Note("1. На другом телефоне откройте МедиаСейф и нажмите «Подключить к компьютеру».", color = skin.ink)
+        Note("2. Наведите камеру на этот код и введите пароль архива.", color = skin.ink)
+        Note("3. Введите короткий код, который пришлёт Telegram.", color = skin.ink)
     }
 }
 

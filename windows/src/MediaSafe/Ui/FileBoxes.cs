@@ -153,7 +153,7 @@ public sealed partial class MoveModel : DialogModel
     {
         (this.engine, this.items, this.done) = (engine, items, done);
         Shelves = Shelf.All([engine.Catalog.Find(items[0].ChatId)!]);
-        Title = items.Count == 1 ? $"Переместить «{items[0].Name}»" : $"Переместить {Words.Items(items.Count)}";
+        Title = items.Count == 1 ? items[0].IsNote ? "Переместить сообщение" : $"Переместить «{items[0].Name}»" : $"Переместить {Words.Items(items.Count)}";
     }
 
     public string Title { get; }

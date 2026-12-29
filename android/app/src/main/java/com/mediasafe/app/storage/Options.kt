@@ -16,6 +16,9 @@ enum class SortBy { DATE, NAME, TYPE, SIZE }
 /** Как показывать материалы: лентой, как в чате Telegram, плитками или строками. */
 enum class ShelfView { FEED, TILES, LIST }
 
+/** Раздел: всё подряд или материалы одного вида. Те же, что на синей полосе у программы для компьютера. */
+enum class Section { ALL, PHOTOS, VIDEOS, MUSIC, FILES, NOTES }
+
 /** Видео в ленте. */
 enum class FeedVideo {
     /** Играют сами, но по мобильной сети ничего не скачивают. */
@@ -54,6 +57,15 @@ data class Options(
     val sort: SortBy = SortBy.DATE,
     val sortBackwards: Boolean = false,
 
+    /** Собирать снимки, добавленные вместе, в альбомы. Иначе у каждого своё сообщение. */
+    val groupPictures: Boolean = false,
+
+    /** Размер букв в сообщениях. */
+    val textSize: Int = USUAL_TEXT,
+
+    /** Разделы, которые убрали с вкладок. */
+    val hiddenSections: Set<Section> = emptySet(),
+
     val feedVideo: FeedVideo = FeedVideo.WIFI,
     val videoRepeat: Repeat = Repeat.OFF,
     val musicRepeat: Repeat = Repeat.OFF,
@@ -79,7 +91,13 @@ data class Options(
 
     /** Архив целиком сверяли с группой в последний раз, секунды с 1970 года. */
     val checkedAt: Long = 0,
-)
+) {
+    companion object {
+        const val USUAL_TEXT = 16
+        const val SMALLEST_TEXT = 12
+        const val LARGEST_TEXT = 28
+    }
+}
 
 class OptionsStore(private val file: File) {
     private val _state = MutableStateFlow(load())

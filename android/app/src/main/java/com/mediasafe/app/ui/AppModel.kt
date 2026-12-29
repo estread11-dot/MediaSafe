@@ -1,13 +1,19 @@
 package com.mediasafe.app.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.IntSize
@@ -21,6 +27,7 @@ import com.mediasafe.app.media.UriSource
 import com.mediasafe.app.papers.Painted
 import com.mediasafe.app.papers.PaperView
 import com.mediasafe.app.storage.LockState
+import com.mediasafe.app.storage.Section
 import com.mediasafe.app.storage.ShelfView
 import com.mediasafe.app.storage.Theme
 import com.mediasafe.app.telegram.ChatInfo
@@ -39,9 +46,12 @@ import com.mediasafe.app.work.UploadView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -55,10 +65,16 @@ import java.util.Base64
 sealed interface Screen {
     data object Home : Screen
 
-    /** Материалы группы. Категория null — все сразу. */
-    data class Shelf(val chatId: Long, val category: String?) : Screen
+    /** Материалы группы. Категория null — все сразу. Если выбран раздел, видны только материалы этого вида. */
+    data class Shelf(val chatId: Long, val category: String?, val section: Section = Section.ALL) : Screen
+
+    /** Сведения о группе или категории. */
+    data class Info(val chatId: Long, val category: String?) : Screen
     data object Camera : Screen
     data object Settings : Screen
+
+    /** Страница настроек. */
+    data class Options(val page: OptionsPage) : Screen
     data object Papers : Screen
 }
 
@@ -80,6 +96,9 @@ sealed interface Dialog {
     data object Picker : Dialog
     data object Privacy : Dialog
     data object Recovery : Dialog
+
+    /** Код, по которому подключится другой телефон. */
+    data object Link : Dialog
     data object Password : Dialog
     class Saving(val job: Job) : Dialog
 }
@@ -107,7 +126,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     var viewing by mutableStateOf<Viewing?>(null)
     var search by mutableStateOf<String?>(null)
     val picked = mutableStateMapOf<String, Tile>()
-    val collapsed = mutableStateMapOf<Long, Boolean>()
+
+    /** Вкладка над списком чатов. */
+    var section by mutableStateOf(Section.ALL)
+
+    /** Набранные, но не отправленные сообщения: у каждого чата своё. */
+    val drafts = mutableStateMapOf<String, String>()
 
     /** Куда ленте надо перейти. Она сама забудет об этом, когда перейдёт. */
     var leap by mutableStateOf<Leap?>(null)
@@ -139,9 +163,25 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val loading = Semaphore(6)
     private val sharpening = Semaphore(2)
 
+    /** Черновики прочитаны: пока это не так, сохранять их рано, пустота затёрла бы прежние. */
+    private var typing = false
+
     init {
         viewModelScope.launch {
             engine.lock.state.collect { if (it != LockState.OPEN) forget() }
+        }
+        viewModelScope.launch {
+            engine.catalog.state.map { it != null }.distinctUntilChanged().collect { open ->
+                if (!open) return@collect
+                drafts.putAll(withContext(Dispatchers.IO) { engine.typed.load() })
+                typing = true
+            }
+        }
+        viewModelScope.launch {
+            snapshotFlow { drafts.toMap() }.collectLatest { texts ->
+                delay(400)
+                if (typing) withContext(Dispatchers.IO) { engine.typed.save(texts) }
+            }
         }
         engine.reserve.restored = { chatId, count ->
             viewModelScope.launch { engine.catalog.find(chatId)?.let { notice = "Из группы «${it.title}» в самом Telegram удалили ${Words.items(count)}. Всё вернулось из запасной группы." } }
@@ -160,6 +200,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         leap = null
         dialogs.clear()
         picked.clear()
+        typing = false
+        drafts.clear()
         search = null
         notice = ""
         cameraNote = ""
@@ -187,8 +229,25 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Вкладка запоминается вместе с экраном: вернувшись из камеры, человек увидит ту же. */
-    fun turnTo(category: String?) {
-        (screens.last() as? Screen.Shelf)?.let { screens[screens.lastIndex] = it.copy(category = category) }
+    fun turnTo(category: String?) = turn { it.copy(category = category) }
+
+    /** Оставляет в чате материалы одного вида. */
+    fun turnTo(section: Section) = turn { it.copy(section = section) }
+
+    private fun turn(change: (Screen.Shelf) -> Screen.Shelf) {
+        (screens.last() as? Screen.Shelf)?.let { screens[screens.lastIndex] = change(it) }
+    }
+
+    /** Из сведений обратно в чат, где останутся только материалы этого вида. */
+    fun show(chatId: Long, category: String?, section: Section) {
+        while (screens.last() is Screen.Info || screens.last() is Screen.Shelf) screens.removeAt(screens.lastIndex)
+        screens += Screen.Shelf(chatId, category, section)
+    }
+
+    /** К списку чатов, откуда бы ни пришли. */
+    fun home() {
+        picked.clear()
+        while (screens.size > 1) screens.removeAt(screens.lastIndex)
     }
 
     /** Ложь, если возвращаться некуда. */
@@ -292,6 +351,36 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Нажатие: пока что-то выбирают, отмечает, а в остальное время открывает. */
     fun press(tile: Tile, all: List<Tile>) = if (picked.isEmpty()) openTile(tile, all) else toggle(tile)
 
+    // Сообщения
+
+    fun draftKey(chatId: Long, category: String) = "$chatId/$category"
+
+    /** Отправляет набранное. Если не вышло, текст возвращается на место. */
+    fun send(chatId: Long, category: String) {
+        val key = draftKey(chatId, category)
+        val text = drafts.remove(key)?.trim().orEmpty()
+        if (text.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { engine.write(chatId, category, text) }
+            } catch (e: IOException) {
+                drafts[key] = text
+                notice = Messages.of(e)
+            } catch (_: IllegalStateException) {
+                // Архив заперли в ту же секунду.
+            }
+        }
+    }
+
+    /** Копирует тексты в буфер обмена. На экране Android их не покажет: они могли быть личными. */
+    fun copyText(tiles: List<Tile>) {
+        val clip = ClipData.newPlainText("", tiles.sortedBy { it.item.addedAt.toInstant() }.joinToString("\n\n") { it.item.comment })
+        if (Build.VERSION.SDK_INT >= 33) clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+        app.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        notice = "Текст скопирован."
+        picked.clear()
+    }
+
     /** @param all всё, что рядом: просмотр и музыка пойдут дальше по этому списку. */
     fun openTile(tile: Tile, all: List<Tile>) = when (tile.item.type) {
         ItemType.FILE -> ask(Dialog.Edit(tile))
@@ -317,8 +406,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         viewing = null
         search = null
         engine.options.update { it.copy(view = ShelfView.FEED) }
-        if (screens.last() is Screen.Shelf) screens.removeAt(screens.lastIndex)
-        screens += Screen.Shelf(tile.chatId, null)
+        show(tile.chatId, null, Section.ALL)
         leap = Leap.ToItem(tile.key)
     }
 
@@ -332,8 +420,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     fun askToDelete(tiles: List<Tile>) = ask(
         Dialog.Question(
-            if (tiles.size == 1) "Удалить «${tiles[0].item.name}» из Telegram?" else "Удалить ${Words.items(tiles.size)} из Telegram?",
-            "Зашифрованные файлы исчезнут из группы и со всех ваших устройств. Вернуть их будет нельзя.", "Удалить", danger = true,
+            if (tiles.size > 1) "Удалить ${Words.items(tiles.size)} из Telegram?" else if (tiles[0].item.isNote) "Удалить это сообщение?" else "Удалить «${tiles[0].item.name}» из Telegram?",
+            "${if (tiles.all { it.item.isNote }) "Зашифрованный текст исчезнет" else "Зашифрованные файлы исчезнут"} из группы и со всех ваших устройств. Вернуть будет нельзя.", "Удалить", danger = true,
         ) {
             withContext(Dispatchers.IO) { tiles.forEach { engine.erase(it.chatId, it.item) } }
             picked.clear()
@@ -467,7 +555,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         else "Группы больше нет. Не успели скопироваться, и восстановить их не получится: ${late.take(3).joinToString { "«${it.name}»" }}${if (late.size > 3) " и ещё ${late.size - 3}" else ""}."
         ask(Dialog.Question("Восстановить «$title»?", "$state Запасная станет основной, а для неё заведётся новая запасная. Ничего скачивать не придётся.", "Восстановить") {
             val home = withContext(Dispatchers.IO) { engine.rescue(chatId) }
-            screens.replaceAll { if (it is Screen.Shelf && it.chatId == chatId) it.copy(chatId = home) else it }
+            for (key in drafts.keys.filter { it.startsWith("$chatId/") }) drafts.remove(key)?.let { drafts[draftKey(home, key.substringAfter('/'))] = it }
+            screens.replaceAll { if (it is Screen.Shelf && it.chatId == chatId) it.copy(chatId = home) else if (it is Screen.Info && it.chatId == chatId) it.copy(chatId = home) else it }
         })
     }
 
@@ -482,6 +571,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Человек сам запер архив. Музыка тоже умолкает: пока она играет, ключ от песен лежит в памяти. */
     fun lock() {
+        if (typing) engine.typed.save(drafts.toMap())
         app.music.stop()
         engine.lock.lock()
     }

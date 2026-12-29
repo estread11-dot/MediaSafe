@@ -119,6 +119,19 @@ public sealed class Account
         }
     });
 
+    /// <summary>Номер, на который зарегистрирован аккаунт. Пустой, если Telegram его сейчас не назвал.</summary>
+    public async Task<string> Phone()
+    {
+        try
+        {
+            return (await td.Call("getMe").ConfigureAwait(false)).Str("phone_number");
+        }
+        catch (TdError)
+        {
+            return "";
+        }
+    }
+
     public Task SendPhone(string phone) => td.Call("setAuthenticationPhoneNumber", ("phone_number", phone));
 
     public Task SendCode(string code) => td.Call("checkAuthenticationCode", ("code", code));

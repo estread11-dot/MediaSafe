@@ -43,6 +43,35 @@ class CryptoTest {
         assertArrayEquals(known().of(KeyPurpose.CONTENT), key!!.of(KeyPurpose.CONTENT))
     }
 
+    private val info = LinkInfo(12345678, "0123456789abcdef0123456789abcdef", "79990000001", listOf(LinkedGroup(-1001234567890, "Мой архив 🦊", false), LinkedGroup(-1009876543210, "Канал", true)))
+
+    @Test
+    fun `код подключения с компьютера открывается`() {
+        val link = LinkCode.unwrap(String(sample("windows.mslink")), "лиса и ёжик")!!
+        assertTrue(link.key sameAs known())
+        assertEquals(info, link.info)
+    }
+
+    @Test
+    fun `код подключения открывается только с паролем и ничего не выдаёт`() {
+        val key = ArchiveKey.create()
+        val text = LinkCode.wrap(key, info, "лиса и ёжик", light)
+        val link = LinkCode.unwrap(" $text\n", "лиса и ёжик")!!
+        assertTrue(link.key sameAs key)
+        assertEquals(info, link.info)
+        assertNull(LinkCode.unwrap(text, "лиса и ежик"))
+        for (secret in listOf(info.apiHash, info.phone, "12345678", "Мой архив")) assertFalse(secret, secret in text || secret in link.info.toString())
+        // Ключ восстановления и код подключения друг за друга не сойдут.
+        val recovery = RecoveryKey.wrap(key, "лиса и ёжик", light)
+        assertEquals(listOf(true, false, false, true), listOf(LinkCode.looks(text), RecoveryKey.looks(text), LinkCode.looks(recovery), RecoveryKey.looks(recovery)))
+        assertNull(LinkCode.unwrap(text.dropLast(4) + "AAAA", "лиса и ёжик"))
+        // Самые длинные названия и много групп камеру не затруднят.
+        val many = info.copy(groups = List(40) { LinkedGroup(-1_000_000_000_000 - it, "🦊".repeat(64), false) })
+        val long = LinkCode.wrap(key, many, "п", light)
+        assertEquals(List(6) { LinkedGroup(-1_000_000_000_000 - it, "🦊".repeat(16), false) }, LinkCode.unwrap(long, "п")!!.info.groups)
+        assertTrue("${long.length} знаков", long.length < 900)
+    }
+
     @Test
     fun `всё зашифрованное открывается снова`() {
         val key = ByteArray(32).also(SecureRandom()::nextBytes)
@@ -114,5 +143,6 @@ class CryptoTest {
         val folder = System.getProperty("writeVectors") ?: return
         val text = RecoveryKey.wrap(known(), "лиса и ёжик", PasswordCost(8 * 1024, 2, 2))
         File(folder, "android.mskey").writeText(text)
+        File(folder, "android.mslink").writeText(LinkCode.wrap(known(), info, "лиса и ёжик", PasswordCost(8 * 1024, 2, 2)))
     }
 }

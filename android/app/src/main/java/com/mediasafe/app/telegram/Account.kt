@@ -23,7 +23,9 @@ sealed interface SignIn {
 
     /** Нет api_id и api_hash, или с ними не удалось начать: тогда известна причина. */
     data class NeedKeys(val refusal: TdError? = null) : SignIn
-    data object NeedPhone : SignIn
+
+    /** Нужен номер телефона. Если его уже называли, известно, чем он не подошёл. */
+    data class NeedPhone(val refusal: TdError? = null) : SignIn
     data class NeedCode(val phone: String, val sentTo: CodeSentTo) : SignIn
     data object NeedEmail : SignIn
     data class NeedEmailCode(val email: String) : SignIn
@@ -33,7 +35,7 @@ sealed interface SignIn {
 
     /** Telegram требует то, что можно сделать только в его собственном приложении. */
     data class NeedOfficialApp(val notRegistered: Boolean) : SignIn
-    data class Ready(val name: String, val premium: Boolean) : SignIn
+    data class Ready(val name: String, val premium: Boolean, val phone: String = "") : SignIn
 }
 
 enum class CodeSentTo { TELEGRAM_APP, SMS, CALL, OTHER }
@@ -69,6 +71,10 @@ class Account(
     @Volatile
     private var stage = Stage.CLOSED
     private var started = false
+
+    /** Номер из кода подключения. Называется один раз: незваный код для входа только испугал бы. */
+    @Volatile
+    private var known = ""
 
     init {
         td.on("updateAuthorizationState") { update -> update.obj("authorization_state")?.let(::onState) }
@@ -120,8 +126,10 @@ class Account(
         withContext(Dispatchers.IO) { td.open() }
     }
 
-    suspend fun useKeys(apiId: Int, apiHash: String) = turn.withLock {
+    /** @param phone номер, если он уже известен: тогда спрашивать его не придётся. */
+    suspend fun useKeys(apiId: Int, apiHash: String, phone: String = "") = turn.withLock {
         val same = secrets.current().let { it.apiId == apiId && it.apiHash == apiHash }
+        known = phone
         if (!same) secrets.update { it.copy(apiId = apiId, apiHash = apiHash) }
         when (stage) {
             Stage.CLOSED -> {
@@ -138,7 +146,19 @@ class Account(
             Stage.WORKING -> if (!same) {
                 _state.value = SignIn.Loading
                 td.call("destroy")
-            }
+            } else if (phone.isNotEmpty() && _state.value is SignIn.NeedPhone) introduce()
+        }
+    }
+
+    /** Называет номер, который уже известен, и просит прислать код. */
+    private suspend fun introduce() {
+        val phone = known
+        known = ""
+        _state.value = SignIn.Loading
+        try {
+            sendPhone("+$phone")
+        } catch (e: TdError) {
+            _state.value = SignIn.NeedPhone(e)
         }
     }
 
@@ -188,7 +208,7 @@ class Account(
                 stage = Stage.WAITS_PARAMETERS
                 scope.launch { turn.withLock { configure() } }
             }
-            "authorizationStateWaitPhoneNumber" -> _state.value = SignIn.NeedPhone
+            "authorizationStateWaitPhoneNumber" -> if (known.isEmpty()) _state.value = SignIn.NeedPhone() else scope.launch { introduce() }
             "authorizationStateWaitCode" -> {
                 val info = state.obj("code_info")
                 val sentTo = when (info?.obj("type")?.type) {
@@ -267,7 +287,7 @@ class Account(
     private suspend fun onReady() {
         _state.value = try {
             val me = td.call("getMe")
-            SignIn.Ready("${me.string("first_name")} ${me.string("last_name")}".trim(), me.bool("is_premium"))
+            SignIn.Ready("${me.string("first_name")} ${me.string("last_name")}".trim(), me.bool("is_premium"), me.string("phone_number"))
         } catch (_: TdError) {
             // Вход выполнен, просто имя сейчас не узнать.
             SignIn.Ready("", premium = false)

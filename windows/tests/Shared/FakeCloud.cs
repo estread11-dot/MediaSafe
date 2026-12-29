@@ -320,7 +320,7 @@ public sealed class FakeTdlib : ITdTransport
                 return Ok;
             case "getMe":
                 var words = cloud.Name.Split(' ');
-                return Td.Make("user", ("id", 777), ("first_name", words[0]), ("last_name", words.Length > 1 ? words[1] : ""), ("is_premium", true)).Text();
+                return Td.Make("user", ("id", 777), ("first_name", words[0]), ("last_name", words.Length > 1 ? words[1] : ""), ("phone_number", "79990000001"), ("is_premium", true)).Text();
             case "loadChats":
                 var archive = message.Obj("chat_list")?.Type() == "chatListArchive";
                 foreach (var chat in Known().Where(chat => chat.Archived == archive)) Announce(chat);

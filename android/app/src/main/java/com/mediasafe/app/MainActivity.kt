@@ -3,6 +3,7 @@ package com.mediasafe.app
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.inputmethod.EditorInfo
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -24,7 +25,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
@@ -37,7 +40,9 @@ import com.mediasafe.app.ui.CameraScreen
 import com.mediasafe.app.ui.Dialogs
 import com.mediasafe.app.ui.HideFromScreenshots
 import com.mediasafe.app.ui.HomeScreen
+import com.mediasafe.app.ui.InfoScreen
 import com.mediasafe.app.ui.LockScreen
+import com.mediasafe.app.ui.OptionsScreen
 import com.mediasafe.app.ui.PapersScreen
 import com.mediasafe.app.ui.Screen
 import com.mediasafe.app.ui.SettingsScreen
@@ -67,14 +72,14 @@ class MainActivity : FragmentActivity() {
         val lock by engine.lock.state.collectAsStateWithLifecycle()
         val archives by engine.catalog.state.collectAsStateWithLifecycle()
         val signIn by engine.account.state.collectAsStateWithLifecycle()
-        AppTheme(options.theme) {
+        AppTheme(options.theme) { QuietKeyboard {
             // В отладочной сборке снимки нужны для проверки экранов.
             HideFromScreenshots(options.hideOnShots && !BuildConfig.DEBUG)
             Box(Modifier.fillMaxSize().background(skin.back)) {
                 val known = archives
                 when {
                     lock == LockState.LOCKED -> LockScreen(model, setup)
-                    lock == LockState.EMPTY || model.savingKey || signIn !is SignIn.Ready && signIn !is SignIn.Loading || known != null && known.isEmpty() -> {
+                    lock == LockState.EMPTY || model.savingKey || setup.isLinking || signIn !is SignIn.Ready && signIn !is SignIn.Loading || known != null && known.isEmpty() -> {
                         LaunchedEffect(lock, signIn) { if (setup.step.stage < 3 && signIn is SignIn.Ready) setup.again() }
                         SetupScreen(model, setup)
                     }
@@ -86,7 +91,9 @@ class MainActivity : FragmentActivity() {
                             Screen.Home -> HomeScreen(model, known)
                             is Screen.Shelf -> ShelfScreen(model, known, screen)
                             Screen.Camera -> CameraScreen(model, known)
+                            is Screen.Info -> InfoScreen(model, known, screen)
                             Screen.Settings -> SettingsScreen(model)
+                            is Screen.Options -> OptionsScreen(model, screen.page)
                             Screen.Papers -> PapersScreen(model)
                         }
                         model.viewing?.let { ViewerScreen(model, it) }
@@ -95,8 +102,15 @@ class MainActivity : FragmentActivity() {
                 Dialogs(model)
                 Notice()
             }
-        }
+        } }
     }
+
+    /** Просит клавиатуру не запоминать набранное и не подсказывать его потом в других приложениях. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Composable
+    private fun QuietKeyboard(content: @Composable () -> Unit) = InterceptPlatformTextInput({ request, next ->
+        next.startInputMethod { attributes -> request.createInputConnection(attributes).also { attributes.imeOptions = attributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING } }
+    }, content)
 
     /** Короткая надпись внизу, как в Telegram. */
     @Composable

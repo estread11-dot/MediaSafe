@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,11 +52,11 @@ private fun placeOf(music: Music, view: MusicView): Pair<Long, Long> {
 
 /** Полоска под шапкой, пока играет музыка. Нажатие открывает плеер целиком. */
 @Composable
-fun MusicStrip(model: AppModel) {
+fun MusicStrip(model: AppModel, modifier: Modifier = Modifier) {
     val music = model.app.music
     val view = music.view.collectAsStateWithLifecycle().value ?: return
     val (place, length) = placeOf(music, view)
-    Column(Modifier.fillMaxWidth().background(skin.box).clickable(role = Role.Button) { model.ask(Dialog.Player) }) {
+    Column(modifier.fillMaxWidth().floating(RoundedCornerShape(16.dp)).clickable(role = Role.Button) { model.ask(Dialog.Player) }) {
         Row(Modifier.heightIn(min = 46.dp).padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(if (view.isPlaying) R.drawable.ic_pause else R.drawable.ic_play, if (view.isPlaying) "Пауза" else "Играть", skin.accent) { music.toggle() }
             Column(Modifier.weight(1f)) {

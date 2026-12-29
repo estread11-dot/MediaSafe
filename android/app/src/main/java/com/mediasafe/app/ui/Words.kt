@@ -23,6 +23,7 @@ object Words {
     private val nearDay = pattern("d MMMM")
     private val farDay = pattern("d MMMM yyyy")
     private val shortDate = pattern("dd.MM.yyyy")
+    private val nearDate = pattern("dd.MM.yy")
 
     /** Правильное окончание: 1 файл, 2 файла, 5 файлов. */
     fun form(number: Int, one: String, few: String, many: String): String {
@@ -39,6 +40,21 @@ object Words {
     fun files(number: Int) = count(number, "файл", "файла", "файлов")
     fun items(number: Int) = count(number, "материал", "материала", "материалов")
     fun members(number: Int) = count(number, "участник", "участника", "участников")
+    fun photos(number: Int) = count(number, "фотография", "фотографии", "фотографий")
+    fun videos(number: Int) = "$number видео"
+    fun songs(number: Int) = count(number, "аудиофайл", "аудиофайла", "аудиофайлов")
+    fun notes(number: Int) = count(number, "сообщение", "сообщения", "сообщений")
+
+    /** Номер телефона, как его пишут: «+7 999 000 00 01». Чужие номера, где группы другие, пишутся подряд. */
+    fun phone(digits: String): String = Regex("7(\\d{3})(\\d{3})(\\d{2})(\\d{2})").matchEntire(digits)?.destructured?.let { (code, a, b, c) -> "+7 $code $a $b $c" } ?: "+$digits"
+
+    /** Число на кружке: «245», «1,2K», «120K». */
+    fun badge(number: Int): String = when {
+        number < 1000 -> "$number"
+        number < 100_000 -> "%.1f".format(russian, number / 100 / 10.0).removeSuffix(",0") + "K"
+        else -> "${number / 1000}K"
+    }
+
     fun minutes(number: Int) = count(number, "минуту", "минуты", "минут")
 
     fun size(bytes: Long): String {
@@ -66,6 +82,13 @@ object Words {
     }
 
     fun clock(time: LocalDateTime): String = time.format(clock)
+
+    /** Когда было последнее сообщение, коротко, как в списке чатов: сегодня время, на этой неделе день недели, раньше дата. */
+    fun recent(time: LocalDateTime, today: LocalDate = LocalDate.now()): String = when (ChronoUnit.DAYS.between(time.toLocalDate(), today)) {
+        in Long.MIN_VALUE..0 -> clock(time)
+        in 1..6 -> time.dayOfWeek.getDisplayName(TextStyle.SHORT, russian)
+        else -> time.format(nearDate)
+    }
 
     /** Дата посреди ленты: «26 декабря», а для прошлых лет ещё и год. */
     fun day(day: LocalDate, today: LocalDate = LocalDate.now()): String = day.format(if (day.year == today.year) nearDay else farDay)

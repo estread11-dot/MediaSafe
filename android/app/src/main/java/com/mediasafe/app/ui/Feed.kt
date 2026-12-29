@@ -19,16 +19,11 @@ sealed interface FeedRow {
         override val key get() = "# $day"
     }
 
-    /**
-     * Сообщение с материалом или с целым альбомом.
-     *
-     * @param tiles материалы от старых к новым.
-     * @param showsName над сообщением стоит название категории.
-     * @param isLast последнее в ряду подряд идущих: у него хвостик.
-     */
-    data class Message(override val day: LocalDate, val tiles: List<Tile>, val time: String, val showsName: Boolean, val isLast: Boolean) : FeedRow {
+    /** Сообщение с материалом или с целым альбомом: материалы идут от старых к новым. */
+    data class Message(override val day: LocalDate, val tiles: List<Tile>, val time: String) : FeedRow {
         override val key get() = tiles[0].key
         val isPicture get() = tiles[0].isVisual
+        val isNote get() = tiles[0].item.isNote
     }
 }
 
@@ -49,35 +44,29 @@ val Tile.added: LocalDateTime get() = item.addedAt.atZoneSameInstant(ZoneId.syst
  * День здесь тот, когда материал добавили, а не когда он снят.
  */
 object Feed {
-    /** Снимки, добавленные вместе, показываются альбомом. */
+    /** Снимки, добавленные вместе, показываются альбомом, если это включено в настройках. */
     private val ALBUM_GAP = Duration.ofSeconds(60)
-
-    /** После такого перерыва сообщения стоят отдельно. */
-    private val SERIES_GAP = Duration.ofMinutes(15)
 
     /** Материал и когда его добавили: в большом архиве пересчитывать это каждый раз дорого. */
     private class Came(val tile: Tile, val at: LocalDateTime)
 
     /**
      * @param found материалы в любом порядке.
-     * @param named подписывать категории: лента показывает всю группу.
+     * @param grouped собирать снимки, добавленные вместе, в альбомы. Иначе у каждого своё сообщение.
      */
-    fun lay(found: List<Tile>, named: Boolean, today: LocalDate = LocalDate.now()): List<FeedRow> {
+    fun lay(found: List<Tile>, grouped: Boolean, today: LocalDate = LocalDate.now()): List<FeedRow> {
         val tiles = found.map { Came(it, it.added) }.sortedWith(compareBy<Came> { it.at }.thenBy { it.tile.item.id })
         val rows = ArrayList<FeedRow>(tiles.size + 16)
-        var last: FeedRow.Message? = null
+        var day: LocalDate? = null
         var at = 0
         while (at < tiles.size) {
             val first = tiles[at]
-            val day = first.at.toLocalDate()
             var count = 1
-            while (count < Mosaic.MOST && at + count < tiles.size && areTogether(first, tiles[at + count - 1], tiles[at + count])) count++
-            val before = last
-            val goesOn = before != null && before.day == day && before.tiles[0].let { it.chatId == first.tile.chatId && it.category == first.tile.category } && Duration.between(tiles[at - 1].at, first.at) < SERIES_GAP
-            if (before != null) rows[rows.lastIndex] = before.copy(isLast = !goesOn)
-            if (before == null || before.day != day) rows += FeedRow.Day(day, Words.day(day, today))
-            last = FeedRow.Message(day, tiles.subList(at, at + count).map { it.tile }, Words.clock(tiles[at + count - 1].at), named && !goesOn && first.tile.category.isNotEmpty(), true)
-            rows += last
+            while (grouped && count < Mosaic.MOST && at + count < tiles.size && areTogether(first, tiles[at + count - 1], tiles[at + count])) count++
+            val own = first.at.toLocalDate()
+            if (day != own) rows += FeedRow.Day(own, Words.day(own, today))
+            day = own
+            rows += FeedRow.Message(own, tiles.subList(at, at + count).map { it.tile }, Words.clock(tiles[at + count - 1].at))
             at += count
         }
         return rows

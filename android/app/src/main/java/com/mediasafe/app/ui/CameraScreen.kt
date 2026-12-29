@@ -355,12 +355,12 @@ private fun DraftDialog(model: AppModel, item: SealedItem, close: () -> Unit) {
 
 /** Чтение кода с экрана компьютера. Картинка с камеры никуда не записывается. */
 @Composable
-fun ScanScreen(model: AppModel, take: (String) -> Boolean, close: () -> Unit) {
+fun ScanScreen(model: AppModel, take: (String) -> String?, close: () -> Unit) {
     StatusIcons(false, false)
     WithCamera(model) {
         val context = LocalContext.current
         val owner = LocalLifecycleOwner.current
-        var strange by remember { mutableStateOf(false) }
+        var complaint by remember { mutableStateOf<String?>(null) }
         val controller = remember { LifecycleCameraController(context) }
         val worker = remember { Executors.newSingleThreadExecutor() }
         DisposableEffect(owner) {
@@ -384,8 +384,8 @@ fun ScanScreen(model: AppModel, take: (String) -> Boolean, close: () -> Unit) {
                     }
                     if (text != null) context.mainExecutor.execute {
                         if (!done) {
-                            done = take(text)
-                            strange = !done
+                            complaint = take(text)
+                            done = complaint == null
                         }
                     }
                 }
@@ -401,7 +401,7 @@ fun ScanScreen(model: AppModel, take: (String) -> Boolean, close: () -> Unit) {
             Box(Modifier.align(Alignment.Center).size(250.dp).border(3.dp, Color(0xFFFFC145), RoundedCornerShape(22.dp)))
             Column(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(24.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
                 Text(
-                    if (strange) "Это другой код. Нужен тот, что показывает меню «Ключ восстановления»." else "Наведите камеру на код из меню «Ключ восстановления».",
+                    complaint ?: "На компьютере откройте меню МедиаСейфа, «Подключить телефон», и наведите камеру на код.",
                     Modifier.background(Glass, RoundedCornerShape(12.dp)).padding(16.dp, 10.dp), color = Color.White, fontSize = 15.5.sp, textAlign = TextAlign.Center,
                 )
                 TextAction("Назад", color = Color.White, onClick = close)

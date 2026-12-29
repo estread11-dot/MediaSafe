@@ -11,6 +11,7 @@ import com.mediasafe.app.telegram.long
 import com.mediasafe.app.telegram.obj
 import com.mediasafe.app.telegram.type
 import com.mediasafe.app.vault.DocName
+import com.mediasafe.app.vault.ItemCard
 import com.mediasafe.app.vault.ItemType
 import com.mediasafe.app.work.BytesProblem
 import com.mediasafe.app.work.Draft
@@ -139,6 +140,55 @@ class SecondDeviceTest : Lab() {
         val wrong = newDevice("с неверным паролем")
         assertFalse(wrong.engine.lock.import(first.engine.lock.export("верный"), "неверный", Device.PASSWORD))
         assertEquals(LockState.EMPTY, wrong.engine.lock.state.value)
+    }
+
+    @Test
+    fun `сообщение уходит шифром и читается на другом устройстве`() = runBlocking {
+        val (device, chat) = newArchive()
+        val foxes = device.engine.addCategory(chat.chatId, "Лисы")
+        val text = "Код от калитки совершенно секретный"
+        val note = device.engine.write(chat.chatId, foxes, text).single()
+        // Одинаковые сообщения не повторы: оба дойдут.
+        device.engine.write(chat.chatId, "", "да")
+        device.engine.write(chat.chatId, "", "да")
+        sent(device)
+        for (folder in listOf(File(home, "server"), device.folder)) folder.walk().filter { it.isFile }.forEach { file ->
+            assertFalse(file.name, String(text.toByteArray(), Charsets.ISO_8859_1) in String(file.readBytes(), Charsets.ISO_8859_1))
+        }
+        val other = second(device.engine.lock.export(Device.PASSWORD), Device.PASSWORD)
+        other.connect(chat)
+        until("сообщения на втором устройстве") { other.archive(chat).items.size == 3 }
+        val read = other.archive(chat).items.getValue(note.id).card
+        assertEquals(listOf(text, foxes, true, ItemCard.NOTE_NAME, ItemType.FILE), listOf(read.comment, read.category, read.isNote, read.name, read.type))
+        // Внутри лежит тот же текст: его прочитает и программа, которая о сообщениях ещё не знает.
+        assertEquals(text, String(other.read(chat, read)))
+        // Исправленное остаётся сообщением.
+        other.engine.edit(chat.chatId, note.id) { it.copy(comment = "Код сменили") }
+        until("правка дошла") { device.archive(chat).items.getValue(note.id).card.comment == "Код сменили" }
+        assertTrue(device.archive(chat).items.getValue(note.id).card.isNote)
+    }
+
+    @Test
+    fun `длинный текст делится, а черновик ждёт за замком`() = runBlocking {
+        assertEquals(emptyList<String>(), ItemCard.partsOf(""))
+        // Лисёнок занимает две буквы и стоит как раз на границе.
+        assertEquals(listOf("ы".repeat(4095), "🦊хвост"), ItemCard.partsOf("ы".repeat(4095) + "🦊хвост"))
+        val (device, chat) = newArchive()
+        assertEquals(listOf(4096, 904), device.engine.write(chat.chatId, "", "ы".repeat(5000)).map { it.comment.length })
+
+        val texts = mapOf("${chat.chatId}/" to "Недописанное совершенно секретное", "${chat.chatId}/лисы" to "другое")
+        device.engine.typed.save(texts)
+        val file = File(device.folder, "typed.bin")
+        assertFalse(String("секретное".toByteArray(), Charsets.ISO_8859_1) in String(file.readBytes(), Charsets.ISO_8859_1))
+        assertEquals(texts, device.engine.typed.load())
+        device.engine.lock.lock()
+        assertEquals(emptyMap<String, String>(), device.engine.typed.load())
+        // Запертый архив черновик не стирает.
+        device.engine.typed.save(emptyMap())
+        assertTrue(device.engine.lock.unlock(Device.PASSWORD))
+        assertEquals(texts, device.engine.typed.load())
+        device.engine.typed.save(emptyMap())
+        assertFalse(file.exists())
     }
 
     @Test

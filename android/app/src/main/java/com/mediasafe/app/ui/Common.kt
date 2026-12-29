@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -49,9 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -95,6 +96,41 @@ fun HideFromScreenshots(hide: Boolean) {
     }
 }
 
+/** Плавает над содержимым: светлая плашка с мягкой тенью, как в новом Telegram для Android. */
+@Composable
+fun Modifier.floating(shape: Shape = CircleShape, fill: Color = skin.box): Modifier {
+    val shade = Color.Black.copy(alpha = if (skin.dark) 0.7f else 0.28f)
+    return shadow(5.dp, shape, clip = false, ambientColor = shade, spotColor = shade).clip(shape).background(fill)
+}
+
+/** Круглая плавающая кнопка. */
+@Composable
+fun RoundAction(@DrawableRes icon: Int, label: String, modifier: Modifier = Modifier, side: Dp = 46.dp, tint: Color = skin.onBar, fill: Color = skin.box, onClick: () -> Unit) = Box(
+    modifier.size(side).floating(fill = fill).clickable(role = Role.Button, onClick = onClick), Alignment.Center,
+) { Icon(painterResource(icon), label, Modifier.size(24.dp), tint) }
+
+/** Карточка со строками: так устроены настройки и сведения. */
+@Composable
+fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) = Column(
+    modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(skin.box).padding(vertical = 5.dp), content = content,
+)
+
+/** Строка карточки: цветной квадратик со значком, название и пояснение под ним. */
+@Composable
+fun CardRow(@DrawableRes icon: Int, tint: Color, title: String, note: String = "", value: String = "", ink: Color = skin.ink, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 56.dp).padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    Tint(icon, tint)
+    Column(Modifier.weight(1f).padding(start = 18.dp)) {
+        Text(title, color = ink, fontSize = 16.sp, lineHeight = 21.sp)
+        if (note.isNotEmpty()) Text(note, color = skin.sub, fontSize = 13.5.sp, lineHeight = 18.sp)
+    }
+    if (value.isNotEmpty()) Text(value, Modifier.padding(start = 10.dp), color = skin.link, fontSize = 15.sp)
+}
+
+@Composable
+fun Tint(@DrawableRes icon: Int, tint: Color) = Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(tint), Alignment.Center) { Icon(painterResource(icon), null, Modifier.size(19.dp), Color.White) }
+
 /** Шапка экрана: полоса, как в Telegram. */
 @Composable
 fun TopBar(content: @Composable RowScope.() -> Unit) = Row(
@@ -105,7 +141,7 @@ fun TopBar(content: @Composable RowScope.() -> Unit) = Row(
 
 @Composable
 fun BarTitle(title: String, subtitle: String = "", modifier: Modifier = Modifier) = Column(modifier) {
-    Text(title, Modifier.semantics { heading() }, color = skin.onBar, fontSize = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(title, Modifier.semantics { heading() }, color = skin.onBar, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (subtitle.isNotEmpty()) Text(subtitle, color = skin.onBar.copy(alpha = 0.8f), fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
@@ -138,24 +174,6 @@ fun TextAction(text: String, modifier: Modifier = Modifier, color: Color = skin.
     modifier.alpha(if (enabled) 1f else 0.4f).clip(RoundedCornerShape(8.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 12.dp),
     Alignment.Center,
 ) { Text(text, color = color, fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center) }
-
-/** Строка меню или настроек во всю ширину. */
-@Composable
-fun RowAction(@DrawableRes icon: Int, text: String, note: String = "", color: Color = skin.ink, tint: Color = skin.sub, badge: String = "", onClick: () -> Unit) = Row(
-    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 54.dp).padding(horizontal = 20.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    Icon(painterResource(icon), null, Modifier.size(24.dp), tint)
-    Spacer(Modifier.size(24.dp))
-    Column(Modifier.weight(1f)) {
-        Text(text, color = color, fontSize = 16.sp)
-        if (note.isNotEmpty()) Text(note, color = skin.sub, fontSize = 13.5.sp)
-    }
-    if (badge.isNotEmpty()) Text(badge, color = skin.link, fontSize = 15.sp)
-}
-
-@Composable
-fun SectionTitle(text: String) = Text(text, Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 6.dp).semantics { heading() }, color = skin.link, fontSize = 15.sp, fontWeight = FontWeight.Medium)
 
 @Composable
 fun Note(text: String, modifier: Modifier = Modifier, color: Color = skin.sub, align: TextAlign = TextAlign.Start) = Text(text, modifier, color = color, fontSize = 14.5.sp, lineHeight = 20.sp, textAlign = align)

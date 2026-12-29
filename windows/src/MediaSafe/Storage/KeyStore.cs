@@ -117,6 +117,9 @@ public sealed class KeyStore(string path, ICipher cipher, PasswordCost? cost = n
     /// <summary>Ключ восстановления для другого устройства, завёрнутый отдельным паролем.</summary>
     public string Export(string password) => RecoveryKey.Wrap(Key ?? throw new InvalidOperationException("Архив заперт"), password, cost);
 
+    /// <summary>Код, по которому телефон подключится сам: ключ архива и всё, что нужно для входа.</summary>
+    public string Link(LinkInfo info, string password) => LinkCode.Wrap(Key ?? throw new InvalidOperationException("Архив заперт"), info, password, cost);
+
     private void Settle(ArchiveKey fresh, string password)
     {
         if (State != LockState.Empty)

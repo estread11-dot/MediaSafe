@@ -1,0 +1,36 @@
+<UserControl x:Class="MediaSafe.Ui.LinkView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:MediaSafe.Ui">
+    <StackPanel Width="404" Margin="24,20">
+        <DockPanel>
+            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE711;" Command="{Binding CloseCommand}" Margin="0,-8,-12,-8" AutomationProperties.Name="Закрыть" />
+            <TextBlock Style="{StaticResource BoxTitle}" Text="Подключить телефон" />
+        </DockPanel>
+
+        <StackPanel Visibility="{Binding Code, Converter={StaticResource Hidden}}">
+            <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="Здесь появится код. Телефон прочитает его камерой и сам узнает всё, что нужно: api_id и api_hash, ваш номер, ключ архива и группу. Набирать их не придётся." />
+            <PasswordBox x:Name="Secret" ui:Look.Label="Пароль архива" Margin="0,20,0,0" KeyDown="OnKey" />
+            <TextBlock Style="{StaticResource Small}" Margin="0,10,0,0" Text="Код зашифрован этим паролем и через интернет не идёт. Сфотографированный без пароля он бесполезен, но показывать его посторонним всё равно не стоит." />
+            <TextBlock Style="{StaticResource Body}" Foreground="{DynamicResource RedText}" Margin="0,12,0,0" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <ProgressBar IsIndeterminate="True" Margin="0,16,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,-6,-10">
+                <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
+                <Button Style="{StaticResource FlatButton}" Content="Показать код" Click="OnShow" IsEnabled="{Binding IsFree}" />
+            </StackPanel>
+        </StackPanel>
+
+        <StackPanel Visibility="{Binding Code, Converter={StaticResource Visible}}">
+            <Border Background="White" CornerRadius="10" HorizontalAlignment="Center" Padding="4" Margin="0,16,0,0">
+                <Image Source="{Binding Code}" Width="292" Height="292" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Код для телефона" />
+            </Border>
+            <TextBlock Style="{StaticResource Body}" Margin="0,16,0,0" Text="1. Откройте МедиаСейф на телефоне и нажмите «Подключить к компьютеру»." />
+            <TextBlock Style="{StaticResource Body}" Margin="0,8,0,0" Text="2. Наведите камеру на этот код и введите пароль архива." />
+            <TextBlock Style="{StaticResource Body}" Margin="0,8,0,0" Text="3. Введите короткий код, который пришлёт Telegram." />
+            <TextBlock Style="{StaticResource Small}" Margin="0,12,0,0" Text="На телефоне нужен МедиаСейф 1.5 или новее." />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,-6,-10">
+                <Button Style="{StaticResource FlatButton}" Content="Телефон прочитал код" Command="{Binding ScannedCommand}" />
+            </StackPanel>
+        </StackPanel>
+    </StackPanel>
+</UserControl>

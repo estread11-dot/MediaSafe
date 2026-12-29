@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MediaSafe.Media;
@@ -84,7 +85,27 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         loader = new ThumbLoader(engine);
         Status = new StatusModel(engine, Rescue);
         Videos = new FeedVideos(engine);
+        saving = new DispatcherTimer(TimeSpan.FromMilliseconds(500), DispatcherPriority.Background, (_, _) => SaveTyped(), Dispatcher.CurrentDispatcher);
+        saving.Stop();
+        foreach (var (place, text) in engine.Typed.Load())
+            if (place.Split('/') is [var chat, var category] && long.TryParse(chat, out var chatId)) drafts[(chatId, category)] = text;
         Refresh();
+    }
+
+    /// <summary>Набранное сохраняется, как только перестали печатать: архив может запереться сам.</summary>
+    private readonly DispatcherTimer saving;
+
+    partial void OnTypedChanged(string value)
+    {
+        saving.Stop();
+        saving.Start();
+    }
+
+    private void SaveTyped()
+    {
+        saving.Stop();
+        if (Place is { } place) drafts[KeyOf(place)] = Typed;
+        engine.Typed.Save(drafts.Where(draft => draft.Value.Trim().Length > 0).ToDictionary(draft => $"{draft.Key.Item1}/{draft.Key.Item2}", draft => draft.Value));
     }
 
     public StatusModel Status { get; }
@@ -566,6 +587,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     public void Dispose()
     {
         closing.Cancel();
+        saving.Stop();
         CloseViewer();
         Videos.Pause(true);
         StopMusic();
@@ -579,6 +601,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         Info.Clear();
         drafts.Clear();
         Typed = "";
+        saving.Stop();
         items.Clear();
         leaving.Clear();
         shown = [];
@@ -712,9 +735,6 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
 
     // Материалы
 
-    /// <summary>Длиннее Telegram одно сообщение не показывает.</summary>
-    private const int LongestNote = 4096;
-
     /// <summary>Отправляет то, что набрано внизу. Длинный текст уходит несколькими сообщениями, как в Telegram.</summary>
     [RelayCommand]
     private void Send()
@@ -722,7 +742,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         if (Place is not { } target || !HasTyped) return;
         try
         {
-            foreach (var part in Typed.Trim().ReplaceLineEndings("\n").Chunk(LongestNote)) engine.Write(target.ChatId, (target as CategoryRow)?.Id ?? "", new string(part));
+            engine.Write(target.ChatId, (target as CategoryRow)?.Id ?? "", Typed.Trim().ReplaceLineEndings("\n"));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -984,6 +1004,13 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         ask(new RecoveryModel(engine));
     }
 
+    [RelayCommand]
+    private void LinkPhone()
+    {
+        IsDrawerOpen = false;
+        ask(new LinkModel(engine));
+    }
+
     /// <summary>Папки на компьютере.</summary>
     [RelayCommand]
     private void OpenFolders()
@@ -1053,5 +1080,9 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     }
 
     [RelayCommand]
-    private void Lock() => engine.Lock();
+    private void Lock()
+    {
+        SaveTyped();
+        engine.Lock();
+    }
 }

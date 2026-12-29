@@ -12,11 +12,12 @@ import kotlin.concurrent.thread
  * Учебный Telegram вместо настоящего, чтобы пройти все экраны без аккаунта: `gradlew assembleDebug -Pdemo`.
  * Подходит любой номер, любой код, кроме 00000, и облачный пароль «1234». То, что «лежит в Telegram», хранится
  * в папке files/server. Её можно перенести на компьютер учебной программе для Windows и обратно. Файл
- * files/offline отключает связь, число в files/speed задаёт скорость, байт в секунду.
+ * files/offline отключает связь, число в files/speed задаёт скорость, байт в секунду. Готовый архив с компьютера кладут
+ * во внутреннюю папку: `run-as com.mediasafe.app.debug tar xf /data/local/tmp/server.tar -C files`.
  */
 fun telegramTransport(context: Context): TdTransport {
     if (!BuildConfig.DEMO) return TdLibrary
-    val files = context.getExternalFilesDir(null) ?: context.filesDir
+    val files = context.filesDir.takeIf { File(it, "server").exists() } ?: context.getExternalFilesDir(null) ?: context.filesDir
     val cloud = FakeCloud(File(files, "server")).apply {
         cloudPassword = "1234"
         bytesPerSecond = File(files, "speed").takeIf { it.exists() }?.readText()?.trim()?.toLongOrNull() ?: 6_000_000

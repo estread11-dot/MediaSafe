@@ -2,6 +2,7 @@ package com.mediasafe.app.ui
 
 import com.mediasafe.app.R
 import com.mediasafe.app.storage.Options
+import com.mediasafe.app.storage.Section
 import com.mediasafe.app.storage.SortBy
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.Held
@@ -17,6 +18,13 @@ data class Tile(val chatId: Long, val held: Held<ItemCard>, val category: String
 
     /** Название в ленте. У песни расширение ни к чему. */
     val title: String get() = item.comment.ifEmpty { if (item.type == ItemType.AUDIO) item.name.substringBeforeLast('.') else item.name }.replace('\n', ' ')
+
+    /** Как материал выглядит в списке чатов, когда он последний. */
+    val preview: String get() = if (item.comment.isNotEmpty()) caption else when (item.type) {
+        ItemType.PHOTO -> "Фотография"
+        ItemType.VIDEO -> "Видео"
+        else -> title
+    }
 
     /** Комментарий говорит больше, чем имя файла. */
     val caption: String get() = item.comment.ifEmpty { item.name }.replace('\n', ' ')
@@ -35,11 +43,20 @@ val ItemType.icon get() = when (this) {
     ItemType.FILE -> R.drawable.ic_file
 }
 
-val ItemType.title get() = when (this) {
+val ItemCard.kind get() = when (type) {
     ItemType.PHOTO -> "Фото"
     ItemType.VIDEO -> "Видео"
     ItemType.AUDIO -> "Звук"
-    ItemType.FILE -> "Файл"
+    ItemType.FILE -> if (isNote) "Сообщение" else "Файл"
+}
+
+val ItemCard.icon get() = if (isNote) R.drawable.ic_note else type.icon
+
+val ItemCard.section get() = when (type) {
+    ItemType.PHOTO -> Section.PHOTOS
+    ItemType.VIDEO -> Section.VIDEOS
+    ItemType.AUDIO -> Section.MUSIC
+    ItemType.FILE -> if (isNote) Section.NOTES else Section.FILES
 }
 
 object Shelves {
@@ -48,7 +65,7 @@ object Shelves {
      *
      * @param category номер категории, пустая строка — без категории, null — все.
      */
-    fun find(archives: List<Archive>, chatId: Long?, category: String?, search: String, today: LocalDate = LocalDate.now()): List<Tile> {
+    fun find(archives: List<Archive>, chatId: Long?, category: String?, search: String, section: Section = Section.ALL, today: LocalDate = LocalDate.now()): List<Tile> {
         // «2 января 2027» ищется как день, а не как три слова: двойка есть и в самом 2027.
         val named = Words.parseDay(search, today)
         val words = Words.plain(search).split(' ').filter { it.isNotEmpty() }
@@ -57,6 +74,7 @@ object Shelves {
         }
         return archives.filter { chatId == null || it.chatId == chatId }.flatMap { archive ->
             archive.items.values.mapNotNull { held ->
+                if (section != Section.ALL && held.card.section != section) return@mapNotNull null
                 val place = archive.categoryOf(held.card)
                 if (category != null && place != category) return@mapNotNull null
                 val name = archive.categories[place]?.card?.name.orEmpty()
@@ -66,7 +84,7 @@ object Shelves {
                     words.isEmpty() -> true
                     // Сами даты здесь не годятся: «12 января» заканчивается так же, как «2 января».
                     named != null -> isFrom(tile) || words.joinToString(" ") in Words.plain(own)
-                    else -> Words.plain("$own\n${held.card.type.title}\n${Words.spoken(held.card.created, today)}\n${Words.spoken(held.card.addedAt, today)}").let { text -> words.all { it in text } }
+                    else -> Words.plain("$own\n${held.card.kind}\n${Words.spoken(held.card.created, today)}\n${Words.spoken(held.card.addedAt, today)}").let { text -> words.all { it in text } }
                 }
                 if (fits) tile else null
             }
@@ -74,12 +92,12 @@ object Shelves {
     }
 
     /** То же самое плитками или строками. */
-    fun lay(archives: List<Archive>, chatId: Long?, category: String?, search: String, options: Options, today: LocalDate = LocalDate.now()): List<ShelfRow> {
-        val found = find(archives, chatId, category, search, today)
+    fun lay(archives: List<Archive>, chatId: Long?, category: String?, search: String, options: Options, section: Section = Section.ALL, today: LocalDate = LocalDate.now()): List<ShelfRow> {
+        val found = find(archives, chatId, category, search, section, today)
         val order: Comparator<Tile> = when (options.sort) {
             SortBy.DATE -> compareByDescending { it.item.created.toInstant() }
             SortBy.NAME -> Comparator { a, b -> naturally(a.item.name, b.item.name) }
-            SortBy.TYPE -> compareBy<Tile> { it.item.type }.thenByDescending { it.item.created.toInstant() }
+            SortBy.TYPE -> compareBy<Tile> { it.item.section }.thenByDescending { it.item.created.toInstant() }
             SortBy.SIZE -> compareByDescending { it.item.size }
         }
         val sorted = found.sortedWith(order.thenBy { it.item.id }).let { if (options.sortBackwards) it.reversed() else it }
@@ -88,7 +106,7 @@ object Shelves {
         for (tile in sorted) {
             val text = when (options.sort) {
                 SortBy.DATE -> Words.month(tile.item.created, today)
-                SortBy.TYPE -> tile.item.type.title
+                SortBy.TYPE -> tile.item.kind
                 else -> ""
             }
             if (text != group) rows += ShelfRow.Heading(text)

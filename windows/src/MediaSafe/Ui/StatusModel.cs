@@ -76,7 +76,7 @@ public sealed partial class StatusModel(Engine engine, Action<long> rescue) : Ob
     {
         if (engine.Catalog.Find(shipment.ChatId) is not { } archive) return "";
         var content = shipment.Files.Select(file => DocName.Parse(file.Name)).FirstOrDefault(name => name is { IsCard: false })?.Id;
-        return content is not null && archive.Items.TryGetValue(content, out var held) ? $"«{held.Card.Name}», " : "";
+        return content is not null && archive.Items.TryGetValue(content, out var held) ? held.Card.IsNote ? "сообщение, " : $"«{held.Card.Name}», " : "";
     }
 
     private void Show(string title, string text, double percent, StatusAction action = StatusAction.None, bool trouble = false) =>

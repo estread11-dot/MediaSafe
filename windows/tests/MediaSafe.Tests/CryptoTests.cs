@@ -75,6 +75,15 @@ public class CryptoTests
         Assert.Equal(Known().For(KeyPurpose.Content), key!.For(KeyPurpose.Content));
     }
 
+    [Fact]
+    public void Link_code_from_the_phone_is_the_same()
+    {
+        var plain = PasswordSeal.Open(LinkCode.Mark, Encoding.UTF8.GetString(Sample("android.mslink")), "лиса и ёжик");
+        var ours = PasswordSeal.Open(LinkCode.Mark, Encoding.UTF8.GetString(Sample("windows.mslink")), "лиса и ёжик");
+        Assert.Equal(Known().Expose(master => master.ToArray()), plain![..ArchiveKey.Size]);
+        Assert.Equal(ours, plain);
+    }
+
     /// <summary>Образцы для проверки на телефоне. Записываются, только если попросили: переменная WRITE_VECTORS с папкой.</summary>
     [Fact]
     public void Samples_for_the_phone()
@@ -82,6 +91,8 @@ public class CryptoTests
         if (Environment.GetEnvironmentVariable("WRITE_VECTORS") is not { Length: > 0 } folder) return;
         foreach (var size in new[] { 0, 11, 1048520, 1048521 }) File.WriteAllBytes(Path.Combine(folder, $"windows-{size}.msd"), Sealer.Seal(Pattern(size), Known().For(KeyPurpose.Content), Bound));
         File.WriteAllText(Path.Combine(folder, "windows.mskey"), RecoveryKey.Wrap(Known(), "лиса и ёжик", new PasswordCost(8 * 1024, 2, 2)));
+        var link = new LinkInfo(12345678, "0123456789abcdef0123456789abcdef", "79990000001", [new LinkedGroup(-1001234567890, "Мой архив 🦊", false), new LinkedGroup(-1009876543210, "Канал", true)]);
+        File.WriteAllText(Path.Combine(folder, "windows.mslink"), LinkCode.Wrap(Known(), link, "лиса и ёжик", new PasswordCost(8 * 1024, 2, 2)));
     }
 
     [Fact]

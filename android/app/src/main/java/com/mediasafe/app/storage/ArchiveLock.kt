@@ -1,6 +1,8 @@
 package com.mediasafe.app.storage
 
 import com.mediasafe.app.crypto.ArchiveKey
+import com.mediasafe.app.crypto.LinkCode
+import com.mediasafe.app.crypto.LinkInfo
 import com.mediasafe.app.crypto.PasswordCost
 import com.mediasafe.app.crypto.RecoveryKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,7 +46,7 @@ class ArchiveLock(private val file: File, private val finger: File, private val 
      * Блокировка её не дожидается, а копию стирает тот, кто взял. Null, если архив заперт.
      */
     @Synchronized
-    fun lease(): ArchiveKey? = key?.expose(::ArchiveKey)
+    fun lease(): ArchiveKey? = key?.copy()
 
     /** Заводит новый архив. */
     fun create(password: String) = settle(ArchiveKey.create(), password)
@@ -89,6 +91,30 @@ class ArchiveLock(private val file: File, private val finger: File, private val 
         } finally {
             copy.erase()
         }
+    }
+
+    /** Код, по которому подключится другой телефон: ключ архива и всё, что нужно для входа. */
+    fun link(info: LinkInfo, password: String): String {
+        val copy = checkNotNull(lease()) { "Архив заперт" }
+        try {
+            return LinkCode.wrap(copy, info, password, cost)
+        } finally {
+            copy.erase()
+        }
+    }
+
+    /**
+     * Принимает ключ из прочитанного кода. Ложь, если здесь уже есть другой архив: затереть его ключ нельзя, вместе
+     * с ним пропал бы и сам архив.
+     */
+    fun adopt(brought: ArchiveKey, password: String): Boolean {
+        val known = lease()
+        if (known == null) {
+            if (file.exists()) return false
+            settle(brought.copy(), password)
+            return true
+        }
+        return (known sameAs brought).also { known.erase() }
     }
 
     /** Отвязывает телефон от архива, чтобы начать заново. Прежний ключ не стирается, а откладывается рядом: вдруг пароль ещё вспомнится. */

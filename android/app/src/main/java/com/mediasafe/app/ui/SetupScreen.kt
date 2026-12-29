@@ -44,7 +44,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.mediasafe.app.R
 import com.mediasafe.app.telegram.ChatInfo
 
@@ -54,8 +56,14 @@ const val KEY_FILE = "Ключ МедиаСейфа.mskey"
 fun SetupScreen(model: AppModel, setup: SetupModel) {
     val context = LocalContext.current
     val step = setup.step
-    BackHandler(step in setOf(SetupStep.NEW_ARCHIVE, SetupStep.OLD_ARCHIVE, SetupStep.SCAN)) { setup.go(if (step == SetupStep.SCAN) SetupStep.OLD_ARCHIVE else SetupStep.ARCHIVE) }
-    if (step == SetupStep.SCAN) return ScanScreen(model, { setup.takeKey(it) }) { setup.go(SetupStep.OLD_ARCHIVE) }
+    BackHandler(step in setOf(SetupStep.LINK_SCAN, SetupStep.LINK_PASSWORD, SetupStep.KEYS, SetupStep.NEW_ARCHIVE, SetupStep.OLD_ARCHIVE)) {
+        when (step) {
+            SetupStep.LINK_SCAN, SetupStep.LINK_PASSWORD -> setup.leaveCode()
+            SetupStep.KEYS -> setup.go(SetupStep.START)
+            else -> setup.go(SetupStep.ARCHIVE)
+        }
+    }
+    if (step == SetupStep.LINK_SCAN) return ScanScreen(model, setup::takeCode, setup::leaveCode)
 
     val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { readSmall(context, it) }?.let(setup::takeKey) }
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -74,13 +82,15 @@ fun SetupScreen(model: AppModel, setup: SetupModel) {
         Note(
             when {
                 step == SetupStep.LOADING -> "Соединяюсь с Telegram"
+                step == SetupStep.START -> "Фото, видео и файлы под замком"
+                step == SetupStep.LINK_PASSWORD || setup.isLinking -> "Подключение к компьютеру"
                 step.stage == 1 -> "Шаг 1 из 4. Ключи Telegram"
                 step.stage == 2 -> "Шаг 2 из 4. Вход в аккаунт"
                 step.stage == 3 -> "Шаг 3 из 4. Архив и пароль"
                 else -> "Шаг 4 из 4. Группа"
             },
         )
-        Row(Modifier.padding(horizontal = 40.dp), Arrangement.spacedBy(6.dp)) {
+        if (step != SetupStep.START && step != SetupStep.LINK_PASSWORD && !setup.isLinking) Row(Modifier.padding(horizontal = 40.dp), Arrangement.spacedBy(6.dp)) {
             for (i in 1..4) Box(Modifier.weight(1f).heightIn(3.dp).background(if (i < step.stage) skin.accent else if (i == step.stage) skin.accent.copy(alpha = 0.5f) else skin.line, RoundedCornerShape(2.dp)))
         }
         when (step) {
@@ -89,12 +99,28 @@ fun SetupScreen(model: AppModel, setup: SetupModel) {
                 Note("Обычно это занимает несколько секунд. Если долго ничего не происходит, проверьте интернет. Если Telegram у вас работает только через VPN, включите VPN.", align = TextAlign.Center)
                 TextAction("Ввести ключи заново") { setup.go(SetupStep.KEYS) }
             }
+            SetupStep.START -> {
+                Step("С чего начнём?", "Если МедиаСейф уже есть на компьютере, телефон подключится к нему почти сам.")
+                Choice("Подключить к компьютеру", "Наведите камеру на код с его экрана. Ключи и номер набирать не придётся", R.drawable.ic_qr) { setup.go(SetupStep.LINK_SCAN) }
+                Choice("Начать без компьютера", "Понадобятся ключи Telegram: api_id и api_hash", R.drawable.ic_key) { setup.go(SetupStep.KEYS) }
+                TextAction("Что увидит Telegram?") { model.ask(Dialog.Privacy) }
+            }
+            SetupStep.LINK_PASSWORD -> {
+                var password by remember { mutableStateOf("") }
+                Read("Код прочитан.")
+                Step("Введите пароль архива", "Тот же, которым архив открывается на компьютере.")
+                SecretField(password, "Пароль архива", onDone = { setup.join(password) }) { password = it }
+                Next(setup, "Подключить") { setup.join(password) }
+                TextAction("Назад", onClick = setup::leaveCode)
+            }
+            SetupStep.LINK_SCAN -> Unit
             SetupStep.KEYS -> Keys(setup) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://my.telegram.org/apps"))) }
             SetupStep.PHONE -> {
                 var phone by remember { mutableStateOf("+") }
                 Step("Ваш номер телефона", "Тот, на который зарегистрирован Telegram. Приложение войдёт в ваш аккаунт как ещё одно устройство. Читать оно будет только те группы, которые вы сами выберете.")
                 Field(phone, "Номер с кодом страны", type = KeyboardType.Phone, onDone = { setup.sendPhone(phone) }) { phone = it }
                 Next(setup, "Получить код") { setup.sendPhone(phone) }
+                TextAction("Подключить к компьютеру") { setup.go(SetupStep.LINK_SCAN) }
                 TextAction("Изменить ключи") { setup.go(SetupStep.KEYS) }
             }
             SetupStep.CODE, SetupStep.EMAIL_CODE -> {
@@ -102,7 +128,10 @@ fun SetupScreen(model: AppModel, setup: SetupModel) {
                 Step("Введите код", setup.hint)
                 Field(code, "Код", type = KeyboardType.Number, onDone = { setup.sendCode(code) }) { code = it }
                 Note("Никому не сообщайте этот код, даже поддержке.")
+                // За кодом уходят в Telegram. Запирать архив на это время незачем.
+                LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { model.app.goingAway() }
                 Next(setup, "Войти") { setup.sendCode(code) }
+                if (setup.isCodeInTelegram) TextAction("Открыть Telegram") { if (!Telegram.openCodes(context)) setup.error = "На этом телефоне приложения Telegram нет. Код придёт туда, где вы уже вошли в Telegram." }
                 Row {
                     TextAction("Прислать ещё раз", onClick = setup::resend)
                     TextAction("Другой номер", onClick = setup::otherNumber)
@@ -148,18 +177,15 @@ fun SetupScreen(model: AppModel, setup: SetupModel) {
             }
             SetupStep.OLD_ARCHIVE -> {
                 var password by remember { mutableStateOf("") }
-                Step("Откройте свой архив", "На компьютере откройте меню «Ключ восстановления»: там появится код для телефона.")
+                Step("Откройте свой архив", "На компьютере или другом телефоне откройте «Подключить телефон»: там появится код.")
                 if (setup.recovery.isEmpty()) {
-                    Choice("Навести камеру на код", "Быстрее всего", R.drawable.ic_qr) { setup.go(SetupStep.SCAN) }
+                    Choice("Навести камеру на код", "Быстрее всего", R.drawable.ic_qr) { setup.go(SetupStep.LINK_SCAN) }
                     Choice("Выбрать файл с ключом", "Если вы перенесли его на телефон по кабелю", R.drawable.ic_key) {
                         model.app.goingAway()
                         openFile.launch(arrayOf("*/*"))
                     }
                 } else {
-                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                        Icon(painterResource(R.drawable.ic_check), null, Modifier.size(24.dp), skin.green)
-                        Note("Ключ прочитан. Теперь введите пароль архива.", color = skin.green)
-                    }
+                    Read("Ключ прочитан. Теперь введите пароль архива.")
                     SecretField(password, "Пароль архива", onDone = { setup.openArchive(password) }) { password = it }
                     Next(setup, "Открыть архив") { setup.openArchive(password) }
                 }
@@ -181,9 +207,9 @@ fun SetupScreen(model: AppModel, setup: SetupModel) {
                 Step("Где хранить архив?", "Выберите закрытую группу или канал. Потом можно добавить и другие. То, что в группе уже лежит, приложение не тронет.")
                 Picker(model::connect)
             }
-            SetupStep.SCAN -> Unit
         }
-        ErrorText(setup.error)
+        // У этих шагов главной кнопки нет.
+        if (step == SetupStep.LOADING || step == SetupStep.START || step == SetupStep.ARCHIVE || step == SetupStep.OLD_ARCHIVE && setup.recovery.isEmpty()) ErrorText(setup.error)
     }
 }
 
@@ -194,7 +220,17 @@ private fun Step(title: String, text: String) = Column(Modifier.fillMaxWidth().p
 }
 
 @Composable
-private fun Next(setup: SetupModel, text: String, onClick: () -> Unit) = MainButton(text, busy = setup.busy, onClick = onClick)
+private fun Read(text: String) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    Icon(painterResource(R.drawable.ic_check), null, Modifier.size(24.dp), skin.green)
+    Note(text, color = skin.green)
+}
+
+/** Главная кнопка шага. Отказ стоит над ней: под кнопкой его закрыла бы клавиатура. */
+@Composable
+private fun Next(setup: SetupModel, text: String, onClick: () -> Unit) {
+    ErrorText(setup.error)
+    MainButton(text, busy = setup.busy, onClick = onClick)
+}
 
 @Composable
 private fun Choice(title: String, note: String, icon: Int? = null, onClick: () -> Unit) = Row(

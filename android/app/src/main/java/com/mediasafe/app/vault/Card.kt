@@ -78,7 +78,30 @@ data class ItemCard(
     /** Пока карточку первой версии не правили, материал добавили тогда же, когда её записали. */
     val addedAt: OffsetDateTime get() = added ?: at
 
+    /** Текстовое сообщение, а не файл. */
+    val isNote: Boolean get() = mime == NOTE_MIME
+
     companion object {
+        /** Текстовое сообщение — это материал особого вида. Программы до версии 1.4 видят обычный файл с комментарием. */
+        const val NOTE_MIME = "text/x-mediasafe-note"
+        const val NOTE_NAME = "Сообщение.txt"
+
+        /** Длиннее сообщения не бывают, как и в самом Telegram. */
+        const val LONGEST_NOTE = 4096
+
+        /** Делит длинный текст на сообщения. Знак, который занимает две буквы, пополам не режется. */
+        fun partsOf(text: String): List<String> {
+            val parts = mutableListOf<String>()
+            var from = 0
+            while (from < text.length) {
+                var to = minOf(from + LONGEST_NOTE, text.length)
+                if (to < text.length && text[to - 1].isHighSurrogate()) to--
+                parts += text.substring(from, to)
+                from = to
+            }
+            return parts
+        }
+
         /** Предел, при котором архив работает и без Telegram Premium. */
         const val PART_SIZE = 1_992_294_400L
     }

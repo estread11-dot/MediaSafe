@@ -1,5 +1,8 @@
 package com.mediasafe.app
 
+import com.mediasafe.app.crypto.Link
+import com.mediasafe.app.crypto.LinkInfo
+import com.mediasafe.app.crypto.LinkedGroup
 import com.mediasafe.app.crypto.PasswordCost
 import com.mediasafe.app.storage.ArchiveLock
 import com.mediasafe.app.storage.DeviceCipher
@@ -40,6 +43,7 @@ import com.mediasafe.app.work.Shipment
 import com.mediasafe.app.work.Source
 import com.mediasafe.app.work.Synchronizer
 import com.mediasafe.app.work.Twins
+import com.mediasafe.app.work.Typed
 import com.mediasafe.app.work.Uploader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +54,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -111,6 +116,7 @@ class Engine(
     val originals = Originals(lock, catalog, outbox, cache, depot, scope)
     val importer = Importer(lock, packer, twins, outbox, Ledger(File(home, "import.bin")), probe, scope)
     val drafts = Drafts(File(home, "drafts"), lock, packer)
+    val typed = Typed(File(home, "typed.bin"), lock)
 
     /** Фон ленты. Свои картинки шифруются тем же ключом телефона, что и очередь. */
     val papers = Wallpapers(options, PaperStore(File(home, "papers"), cipher), Backgrounds(td, depot, account, scope))
@@ -181,6 +187,30 @@ class Engine(
         looking.trySend(Unit)
     }
 
+    /** Код, по которому подключится другой телефон. Null, если пароль архива не подошёл. */
+    suspend fun link(password: String): String? {
+        if (!lock.isRight(password)) return null
+        val keys = secrets.current()
+        val phone = (account.state.value as? SignIn.Ready)?.phone.orEmpty()
+        return lock.link(LinkInfo(keys.apiId, keys.apiHash, phone, catalog.all.map { LinkedGroup(it.chatId, it.title, it.isChannel) }), password)
+    }
+
+    /**
+     * Подключается по коду с другого устройства: принимает ключ архива, запоминает группы и начинает вход в Telegram.
+     * Ложь, если на этом телефоне уже есть другой архив.
+     *
+     * @param password пароль от кода. Он становится и паролем архива на этом телефоне.
+     */
+    suspend fun join(link: Link, password: String): Boolean {
+        if (!lock.adopt(link.key, password)) return false
+        catalog.state.first { it != null }
+        link.info.groups.forEach { catalog.add(Archive(it.id, it.title, it.isChannel)) }
+        save()
+        options.update { it.copy(keySaved = true) }
+        if (account.state.value is SignIn.Ready) look() else account.useKeys(link.info.apiId, link.info.apiHash, link.info.phone)
+        return true
+    }
+
     /** Добавляет группу в приложение. Читается она с этой минуты, не раньше. */
     fun connect(chat: ChatInfo) {
         _places.update { it + (chat.id to chat) }
@@ -202,6 +232,9 @@ class Engine(
         val next = change(card)
         if (next != card) packer.send(chatId, next, thumb)
     }
+
+    /** Отправляет текстовое сообщение. В Telegram, как и всё остальное, попадает только шифр. Длинное делится на несколько. */
+    fun write(chatId: Long, category: String, text: String): List<ItemCard> = ItemCard.partsOf(text).map { packer.write(chatId, category, it) }
 
     /**
      * Новая категория. Пустая категория тоже видна на всех устройствах.

@@ -137,6 +137,49 @@ public sealed class ShellTests : LabTests
     });
 
     [Fact]
+    public Task An_unfinished_message_waits_behind_the_lock() => OnScreen(async () =>
+    {
+        const string secret = "Недописанное и совершенно секретное";
+        var (device, _, shell) = await Filled();
+        shell.Place = Category(shell, "Лисы");
+        shell.Typed = secret;
+        shell.Place = Category(shell, "Собаки");
+        shell.Typed = "другое";
+        var file = Path.Combine(device.Folder, "typed.bin");
+        await Until(() => File.Exists(file), "черновик на диске");
+        Assert.False(File.ReadAllBytes(file).AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(secret)) >= 0);
+
+        // Архив запирается сам, без кнопки. Пока он заперт, черновик не прочитать.
+        shell.Dispose();
+        device.Engine.Lock();
+        Assert.Empty(device.Engine.Typed.Load());
+        Assert.True(device.Engine.Keys.Unlock(Device.Password));
+        await Until(() => device.Engine.Catalog.IsOpen, "каталог открыт");
+        var again = Open(device);
+        again.Place = Category(again, "Лисы");
+        Assert.Equal(secret, again.Typed);
+        again.Place = Category(again, "Собаки");
+        Assert.Equal("другое", again.Typed);
+
+        // Отправленное и стёртое больше не вспоминается. Кнопка замка сохраняет сразу, не дожидаясь паузы.
+        again.SendCommand.Execute(null);
+        again.Place = Category(again, "Лисы");
+        again.Typed = "";
+        again.LockCommand.Execute(null);
+        Assert.False(File.Exists(file));
+    });
+
+    [Fact]
+    public void A_long_text_is_cut_between_letters()
+    {
+        Assert.Empty(ItemCard.PartsOf(""));
+        Assert.Equal([5000 - 4096], ItemCard.PartsOf(new string('ы', 5000)).Skip(1).Select(part => part.Length));
+        // Лисёнок занимает две буквы и стоит как раз на границе.
+        var text = new string('ы', 4095) + "🦊" + "хвост";
+        Assert.Equal([new string('ы', 4095), "🦊хвост"], ItemCard.PartsOf(text));
+    }
+
+    [Fact]
     public Task Messages_are_written_encrypted_and_read_by_another_device() => OnScreen(async () =>
     {
         const string secret = "Код от калитки совершенно секретный";

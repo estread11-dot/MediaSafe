@@ -315,6 +315,9 @@ public sealed partial class OptionsModel : DialogModel
     private void SaveKey() => ask(new RecoveryModel(engine));
 
     [RelayCommand]
+    private void LinkPhone() => ask(new LinkModel(engine));
+
+    [RelayCommand]
     private void ShowPrivacy() => ask(new PrivacyModel());
 
     [RelayCommand]
@@ -349,47 +352,34 @@ public sealed partial class PasswordModel(Engine engine) : DialogModel
     }
 }
 
-/// <summary>Ключ восстановления: файл или картинка с кодом для телефона. Без пароля архива он бесполезен.</summary>
+/// <summary>Ключ восстановления: файл, который открывает архив, если с этим компьютером что-то случится. Без пароля он бесполезен.</summary>
 public sealed partial class RecoveryModel(Engine engine) : DialogModel
 {
     private const string Extension = ".mskey";
-    private string text = "";
 
-    [ObservableProperty] private BitmapSource? code;
-    [ObservableProperty] private string saved = "";
+    [ObservableProperty] private bool isDone;
 
     public override bool HasSecrets => true;
 
     /// <summary>Пароль проверяется, чтобы ключ не достался тому, кто подошёл к открытому компьютеру.</summary>
-    public async Task Show(string password)
+    public async Task Save(string password)
     {
         if (password.Length == 0)
         {
             Error = "Введите пароль архива.";
             return;
         }
+        var text = "";
         if (!await Try(() => Task.Run(() => text = engine.Keys.IsRight(password) ? engine.Keys.Export(password) : ""))) return;
-        if (text.Length == 0) Error = "Пароль не подошёл.";
-        else Code = Draw(text);
-    }
-
-    [RelayCommand]
-    private async Task Save()
-    {
+        if (text.Length == 0)
+        {
+            Error = "Пароль не подошёл.";
+            return;
+        }
         if (ChoosePlace() is not { } path || !await Try(() => File.WriteAllTextAsync(path, text))) return;
-        Remember();
-        Saved = "Ключ сохранён. Положите его копию на флешку или в другое надёжное место, отдельно от этого компьютера.";
+        engine.Options.Update(options => options with { KeySaved = true });
+        IsDone = true;
     }
-
-    /// <summary>Телефон прочитал код, и ключ теперь есть на двух устройствах.</summary>
-    [RelayCommand]
-    private void Scanned()
-    {
-        Remember();
-        Close();
-    }
-
-    private void Remember() => engine.Options.Update(options => options with { KeySaved = true });
 
     public static string? ChoosePlace()
     {
@@ -401,6 +391,36 @@ public sealed partial class RecoveryModel(Engine engine) : DialogModel
     {
         var dialog = new Microsoft.Win32.OpenFileDialog { Title = "Ключ восстановления", Filter = $"Ключ восстановления (*{Extension})|*{Extension}|Все файлы|*.*" };
         return dialog.ShowDialog() == true ? dialog.FileName : null;
+    }
+}
+
+/// <summary>Подключение телефона: код на экране, в котором зашифровано всё, что иначе пришлось бы набирать.</summary>
+public sealed partial class LinkModel(Engine engine) : DialogModel
+{
+    [ObservableProperty] private BitmapSource? code;
+
+    public override bool HasSecrets => true;
+
+    /// <summary>Пароль проверяется, чтобы код не достался тому, кто подошёл к открытому компьютеру.</summary>
+    public async Task Show(string password)
+    {
+        if (password.Length == 0)
+        {
+            Error = "Введите пароль архива.";
+            return;
+        }
+        string? text = null;
+        if (!await Try(async () => text = await engine.Link(password))) return;
+        if (text is null) Error = "Пароль не подошёл.";
+        else Code = Draw(text);
+    }
+
+    /// <summary>Ключ теперь есть на двух устройствах, и напоминать о нём незачем.</summary>
+    [RelayCommand]
+    private void Scanned()
+    {
+        engine.Options.Update(options => options with { KeySaved = true });
+        Close();
     }
 
     private static BitmapSource Draw(string text)

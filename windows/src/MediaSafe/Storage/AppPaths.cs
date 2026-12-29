@@ -14,6 +14,9 @@ public sealed record AppPaths(string Home)
 
     public string Catalog => Path.Combine(Home, "catalog.bin");
 
+    /// <summary>Недописанные сообщения.</summary>
+    public string Typed => Path.Combine(Home, "typed.bin");
+
     /// <summary>Файлы, которые пользователь выбрал, а программа ещё не зашифровала.</summary>
     public string Import => Path.Combine(Home, "import.bin");
 

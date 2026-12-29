@@ -8,28 +8,21 @@
             <TextBlock Style="{StaticResource BoxTitle}" Text="Ключ восстановления" />
         </DockPanel>
 
-        <StackPanel Visibility="{Binding Code, Converter={StaticResource Hidden}}">
-            <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="Он открывает архив на другом устройстве: на телефоне или на новом компьютере. Ключ зашифрован паролем архива, и без пароля он бесполезен." />
+        <StackPanel Visibility="{Binding IsDone, Converter={StaticResource Hidden}}">
+            <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="Это файл. Он открывает архив на новом компьютере или телефоне, если с этим что-то случится. Файл зашифрован паролем архива, и без пароля он бесполезен." />
             <PasswordBox x:Name="Secret" ui:Look.Label="Пароль архива" Margin="0,20,0,0" KeyDown="OnKey" />
             <TextBlock Style="{StaticResource Body}" Foreground="{DynamicResource RedText}" Margin="0,12,0,0" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
             <ProgressBar IsIndeterminate="True" Margin="0,16,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,-6,-10">
                 <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
-                <Button Style="{StaticResource FlatButton}" Content="Показать" Click="OnShow" IsEnabled="{Binding IsFree}" />
+                <Button Style="{StaticResource FlatButton}" Content="Сохранить файл" Click="OnSave" IsEnabled="{Binding IsFree}" />
             </StackPanel>
         </StackPanel>
 
-        <StackPanel Visibility="{Binding Code, Converter={StaticResource Visible}}">
-            <Border Background="White" CornerRadius="10" HorizontalAlignment="Center" Padding="4" Margin="0,16,0,0">
-                <Image Source="{Binding Code}" Width="246" Height="246" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Код для телефона" />
-            </Border>
-            <TextBlock Style="{StaticResource Body}" Margin="0,14,0,0" Text="Для телефона: войдите на нём в МедиаСейф, на вопрос об архиве ответьте «Да, на компьютере или другом телефоне» и наведите камеру на этот код. Понадобится пароль архива." />
-            <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="Для другого компьютера и на случай поломки: сохраните файл и держите его на флешке, отдельно от записанного пароля." />
-            <TextBlock Style="{StaticResource Body}" Foreground="{DynamicResource Green}" Margin="0,12,0,0" Text="{Binding Saved}" Visibility="{Binding Saved, Converter={StaticResource Visible}}" />
-            <TextBlock Style="{StaticResource Body}" Foreground="{DynamicResource RedText}" Margin="0,12,0,0" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+        <StackPanel Visibility="{Binding IsDone, Converter={StaticResource Visible}}">
+            <TextBlock Style="{StaticResource Body}" Margin="0,12,0,0" Text="Ключ сохранён. Положите его копию на флешку или в другое надёжное место, отдельно от этого компьютера и от записанного пароля." />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,-6,-10">
-                <Button Style="{StaticResource FlatButton}" Content="Телефон прочитал код" Command="{Binding ScannedCommand}" />
-                <Button Style="{StaticResource FlatButton}" Content="Сохранить файл" Command="{Binding SaveCommand}" IsEnabled="{Binding IsFree}" />
+                <Button Style="{StaticResource FlatButton}" Content="Понятно" Command="{Binding CloseCommand}" />
             </StackPanel>
         </StackPanel>
     </StackPanel>

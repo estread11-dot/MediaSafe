@@ -1137,6 +1137,7 @@
                             <Button ui:Look.Glyph="&#xE710;" Content="Новая категория" Command="{Binding AddCategoryCommand}" />
                             <Button ui:Look.Glyph="&#xE838;" Content="Папки на компьютере" Command="{Binding OpenFoldersCommand}" />
                             <Button ui:Look.Glyph="&#xEA18;" Content="Страховка от удаления" Command="{Binding OpenInsuranceCommand}" />
+                            <Button ui:Look.Glyph="&#xE8EA;" Content="Подключить телефон" Command="{Binding LinkPhoneCommand}" />
                             <Button ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления" Command="{Binding SaveKeyCommand}" />
                             <Button ui:Look.Glyph="&#xE91B;" Content="Обои" Command="{Binding OpenGalleryCommand}" />
                             <Button ui:Look.Glyph="&#xE713;" Content="Настройки" Command="{Binding OpenSettingsCommand}" />

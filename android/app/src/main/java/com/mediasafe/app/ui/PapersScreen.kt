@@ -46,6 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -57,6 +61,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,6 +74,7 @@ import com.mediasafe.app.papers.PaperKind
 import com.mediasafe.app.papers.PaperPainter
 import com.mediasafe.app.papers.PaperView
 import com.mediasafe.app.papers.Painted
+import com.mediasafe.app.storage.Options
 import com.mediasafe.app.telegram.SignIn
 import com.mediasafe.app.telegram.TdError
 import kotlinx.coroutines.Dispatchers
@@ -93,19 +99,39 @@ private fun currentPaper(model: AppModel): PaperView {
 @Composable
 fun FeedBack(model: AppModel) {
     val view = currentPaper(model)
-    if (view.paper.kind == PaperKind.OWN) {
-        LaunchedEffect(view) { model.painted = null }
-        return Sky()
-    }
     val size = LocalWindowInfo.current.containerSize
     LaunchedEffect(view, size) {
         val known = model.painted
-        if (known?.view != view || known.size != size) model.painted = PaperPainter.paint(view, size.width, size.height)?.let { AppModel.Backdrop(view, size, it) }
+        if (view.paper.kind == PaperKind.OWN) model.painted = null
+        else if (known?.view != view || known.size != size) model.painted = PaperPainter.paint(view, size.width, size.height)?.let { AppModel.Backdrop(view, size, it) }
     }
-    val painted = model.painted
-    // Первые доли секунды видна одна заливка.
-    if (painted == null) Box(Modifier.fillMaxSize().background(plain(view.paper))) else Image(painted.painted.picture, null, Modifier.fillMaxSize().clipToBounds(), Alignment.BottomCenter, ContentScale.None)
+    Drawn(model, view)
 }
+
+/** Сам фон, уже нарисованный. Первые доли секунды видна одна заливка. */
+@Composable
+private fun Drawn(model: AppModel, view: PaperView) {
+    val painted = model.painted
+    if (view.paper.kind == PaperKind.OWN) Sky()
+    else if (painted == null) Box(Modifier.fillMaxSize().background(plain(view.paper)))
+    else Image(painted.painted.picture, null, Modifier.fillMaxSize().clipToBounds(), Alignment.BottomCenter, ContentScale.None)
+}
+
+/**
+ * Ещё раз тот же фон, но только у краёв: сообщения под шапкой и под строкой ввода плавно в него уходят. Иначе за
+ * плашками и за часами телефона ничего не разобрать.
+ */
+@Composable
+fun FeedEdges(model: AppModel, above: Dp, below: Dp) = Box(
+    Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
+        val (top, bottom) = above.toPx() / size.height to 1 - below.toPx() / size.height
+        val veil = Brush.verticalGradient(0f to Color.Black, top * 0.5f to Color.Black.copy(alpha = 0.92f), top to Color.Transparent, bottom to Color.Transparent, (1 + bottom * 2) / 3 to Color.Black.copy(alpha = 0.92f), 1f to Color.Black)
+        onDrawWithContent {
+            drawContent()
+            drawRect(veil, blendMode = BlendMode.DstIn)
+        }
+    },
+) { Drawn(model, currentPaper(model)) }
 
 private fun plain(paper: Paper): Brush {
     val colors = paper.palette.map { Color(it.toLong() or 0xFF000000) }
@@ -174,11 +200,11 @@ fun PapersScreen(model: AppModel) {
         }
     }
 
-    StatusIcons(false, !dark)
+    StatusIcons(!dark, !dark)
     Column(Modifier.fillMaxSize().background(skin.back)) {
         TopBar {
             IconAction(R.drawable.ic_back, "Назад") { model.back() }
-            BarTitle("Фон ленты", if (dark) "для тёмной темы" else "для светлой темы", Modifier.padding(start = 8.dp))
+            BarTitle("Обои", if (dark) "для тёмной темы" else "для светлой темы", Modifier.padding(start = 8.dp))
         }
         LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) { Preview(model, current) { papers.choose(it, dark) } }
@@ -237,14 +263,7 @@ private fun Sample(model: AppModel, paper: Paper) = BoxWithConstraints(Modifier.
 /** Кусочек ленты на выбранном фоне и его настройки. */
 @Composable
 private fun Preview(model: AppModel, paper: Paper, change: (Paper) -> Unit) = Column(Modifier.padding(bottom = 6.dp)) {
-    Box(Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(12.dp))) {
-        FeedBack(model)
-        Column(Modifier.fillMaxSize().padding(10.dp), Arrangement.Bottom) {
-            Text("26 декабря", Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp).background(pillColor(model), CircleShape).padding(12.dp, 4.dp), color = Color.White, fontSize = 13.sp)
-            Bubble("Так лента будет смотреться", "22:07", Modifier.align(Alignment.End))
-            Bubble("на этом фоне", "22:09", Modifier.align(Alignment.End))
-        }
-    }
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))) { SampleChat(model, Options.USUAL_TEXT) }
     when (paper.kind) {
         PaperKind.PATTERN -> {
             var strength by remember(paper) { mutableFloatStateOf(paper.intensity / 100f) }
@@ -261,8 +280,13 @@ private fun Preview(model: AppModel, paper: Paper, change: (Paper) -> Unit) = Co
     }
 }
 
+/** Кусочек ленты: на нём видно, как смотрятся обои и размер букв. */
 @Composable
-private fun Bubble(text: String, time: String, modifier: Modifier) = Row(modifier.padding(vertical = 2.dp).background(skin.bubble, RoundedCornerShape(14.dp, 14.dp, 4.dp, 14.dp)).padding(11.dp, 6.dp), Arrangement.spacedBy(10.dp), Alignment.Bottom) {
-    Text(text, color = skin.ink, fontSize = 15.sp)
-    Text(time, color = skin.bubbleSub, fontSize = 12.sp)
+fun SampleChat(model: AppModel, textSize: Int) = Box(Modifier.fillMaxWidth().height(190.dp).clipToBounds()) {
+    FeedBack(model)
+    Column(Modifier.fillMaxSize().padding(10.dp), Arrangement.Bottom) {
+        Text("26 декабря", Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp).background(pillColor(model), CircleShape).padding(12.dp, 4.dp), color = Color.White, fontSize = 13.sp)
+        for ((text, time) in listOf("Так будет выглядеть лента" to "22:07", "на этом фоне" to "22:09"))
+            TimedText(text, textSize, time, Fate.Stored, Modifier.padding(vertical = 2.dp).background(skin.bubble, RoundedCornerShape(15.dp, 15.dp, 15.dp, 3.dp)).padding(11.dp, 6.dp))
+    }
 }

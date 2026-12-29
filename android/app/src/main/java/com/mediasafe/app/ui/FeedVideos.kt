@@ -1,6 +1,5 @@
 package com.mediasafe.app.ui
 
-import android.content.Context
 import android.net.ConnectivityManager
 import android.view.TextureView
 import androidx.annotation.OptIn

@@ -1,6 +1,7 @@
 package com.mediasafe.app.crypto
 
 import com.google.crypto.tink.subtle.Hkdf
+import java.security.MessageDigest
 import java.security.SecureRandom
 
 /** Для чего нужен рабочий ключ. Названия входят в формат архива, менять их нельзя. */
@@ -39,6 +40,10 @@ class ArchiveKey(master: ByteArray) {
             copy.fill(0)
         }
     }
+
+    fun copy() = expose(::ArchiveKey)
+
+    infix fun sameAs(other: ArchiveKey) = expose { mine -> other.expose { MessageDigest.isEqual(mine, it) } }
 
     fun erase() {
         isErased = true

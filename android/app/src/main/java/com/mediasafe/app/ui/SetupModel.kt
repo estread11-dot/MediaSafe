@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mediasafe.app.App
+import com.mediasafe.app.crypto.LinkCode
 import com.mediasafe.app.crypto.RecoveryKey
 import com.mediasafe.app.storage.ArchiveLock
 import com.mediasafe.app.telegram.ChatInfo
@@ -18,9 +19,12 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class SetupStep(val stage: Int) { LOADING(1), KEYS(1), PHONE(2), CODE(2), EMAIL(2), EMAIL_CODE(2), PASSWORD(2), OFFICIAL_APP(2), ARCHIVE(3), NEW_ARCHIVE(3), OLD_ARCHIVE(3), SCAN(3), SAVE_KEY(3), GROUP(4) }
+enum class SetupStep(val stage: Int) { LOADING(1), START(1), LINK_SCAN(1), LINK_PASSWORD(1), KEYS(1), PHONE(2), CODE(2), EMAIL(2), EMAIL_CODE(2), PASSWORD(2), OFFICIAL_APP(2), ARCHIVE(3), NEW_ARCHIVE(3), OLD_ARCHIVE(3), SAVE_KEY(3), GROUP(4) }
 
-/** Первый запуск: ключи Telegram, вход, пароль архива, группа. Каждый шаг нужен один раз. */
+/**
+ * Первый запуск. С кодом с компьютера почти всё подставляется само, а без него шаги такие: ключи Telegram, вход, пароль
+ * архива, группа. Каждый шаг нужен один раз.
+ */
 class SetupModel(application: Application) : AndroidViewModel(application) {
     private val engine = (application as App).engine
 
@@ -30,6 +34,17 @@ class SetupModel(application: Application) : AndroidViewModel(application) {
         private set
     var error by mutableStateOf("")
     var hint by mutableStateOf("")
+        private set
+
+    /** Код для входа пришёл в приложение Telegram, и туда можно сразу перейти. */
+    var isCodeInTelegram by mutableStateOf(false)
+        private set
+
+    /** Код с компьютера, который прочитала камера. Без пароля он бесполезен. */
+    private var code = ""
+
+    /** Телефон подключается по коду с компьютера: шагов меньше, и группа уже известна. */
+    var isLinking by mutableStateOf(false)
         private set
 
     /** Ключ восстановления, который только что создан или прочитан. Без пароля он бесполезен. */
@@ -45,22 +60,27 @@ class SetupModel(application: Application) : AndroidViewModel(application) {
         when (state) {
             SignIn.Loading -> step = SetupStep.LOADING
             is SignIn.NeedKeys -> {
-                step = SetupStep.KEYS
+                step = if (state.refusal == null) SetupStep.START else SetupStep.KEYS
                 error = state.refusal?.let(Messages::signIn).orEmpty()
             }
-            SignIn.NeedPhone -> step = SetupStep.PHONE
+            is SignIn.NeedPhone -> {
+                step = SetupStep.PHONE
+                error = state.refusal?.let(Messages::signIn).orEmpty()
+            }
             is SignIn.NeedCode -> {
                 hint = when (state.sentTo) {
-                    CodeSentTo.TELEGRAM_APP -> "Telegram прислал код в само приложение Telegram, в чат «Telegram»."
+                    CodeSentTo.TELEGRAM_APP -> "Telegram прислал код в само приложение Telegram, в чат «Telegram». Посмотрите его там и вернитесь сюда."
                     CodeSentTo.SMS -> "Код придёт по SMS."
                     CodeSentTo.CALL -> "Telegram позвонит вам. Код продиктуют, или им будут последние цифры номера, с которого звонят."
                     CodeSentTo.OTHER -> "Telegram отправил вам код."
                 }
+                isCodeInTelegram = state.sentTo == CodeSentTo.TELEGRAM_APP
                 step = SetupStep.CODE
             }
             SignIn.NeedEmail -> step = SetupStep.EMAIL
             is SignIn.NeedEmailCode -> {
                 hint = "Код отправлен на почту ${state.email}."
+                isCodeInTelegram = false
                 step = SetupStep.EMAIL_CODE
             }
             is SignIn.NeedPassword -> {
@@ -78,6 +98,7 @@ class SetupModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun afterSignIn() {
+        isLinking = false
         step = if (engine.lock.state.value == com.mediasafe.app.storage.LockState.EMPTY) SetupStep.ARCHIVE else SetupStep.GROUP
     }
 
@@ -88,6 +109,46 @@ class SetupModel(application: Application) : AndroidViewModel(application) {
 
     /** Архив отвязали или из приложения вышли: начинаем с того места, где это имеет смысл. */
     fun again() = show(engine.account.state.value).also { if (engine.account.state.value is SignIn.Ready) afterSignIn() }
+
+    /** Берёт код, который прочитала камера. Null, если он подошёл, а иначе — что с ним не так. */
+    fun takeCode(text: String): String? = when {
+        LinkCode.looks(text) -> {
+            code = text.trim()
+            go(SetupStep.LINK_PASSWORD)
+            null
+        }
+        // Если в Telegram уже вошли, хватит и одного ключа.
+        RecoveryKey.looks(text) && engine.account.state.value is SignIn.Ready -> {
+            takeKey(text)
+            null
+        }
+        RecoveryKey.looks(text) -> "Это ключ восстановления. Обновите МедиаСейф на компьютере до версии 1.5: в меню появится «Подключить телефон»."
+        else -> "Это другой код. Нужен тот, что показывает МедиаСейф на компьютере: меню, «Подключить телефон»."
+    }
+
+    /** От чтения кода возвращаются туда, откуда за ним пришли. */
+    fun leaveCode() = go(
+        when (engine.account.state.value) {
+            is SignIn.Ready -> SetupStep.OLD_ARCHIVE
+            is SignIn.NeedPhone -> SetupStep.PHONE
+            else -> SetupStep.START
+        },
+    )
+
+    /** Пароль от кода становится и паролем архива на этом телефоне. Потом его можно сменить. */
+    fun join(password: String) = if (password.isEmpty()) error = "Введите пароль архива." else attempt {
+        val link = withContext(Dispatchers.Default) { LinkCode.unwrap(code, password) } ?: return@attempt run { error = "Пароль не подошёл. Нужен тот, которым архив открывается на компьютере." }
+        // Архив откроется раньше, чем закончится вход, а показывать его ещё рано.
+        isLinking = true
+        var joined = false
+        try {
+            joined = withContext(Dispatchers.Default) { engine.join(link, password) }
+            if (joined) code = "" else error = "На этом телефоне уже есть другой архив."
+        } finally {
+            link.key.erase()
+            if (!joined || engine.account.state.value is SignIn.Ready) isLinking = false
+        }
+    }
 
     fun useKeys(id: String, hash: String) {
         val number = id.filter { it in '0'..'9' }.toIntOrNull() ?: 0
@@ -129,16 +190,13 @@ class SetupModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Ложь, если это не ключ. */
-    fun takeKey(text: String): Boolean {
-        val good = RecoveryKey.looks(text)
-        if (good) {
+    fun takeKey(text: String) {
+        if (RecoveryKey.looks(text)) {
             recovery = text.trim()
             go(SetupStep.OLD_ARCHIVE)
         } else {
             error = "Это не ключ восстановления МедиаСейфа."
         }
-        return good
     }
 
     fun forgetKey() {

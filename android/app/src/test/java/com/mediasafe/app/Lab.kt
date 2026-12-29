@@ -65,12 +65,15 @@ class Device(private val cloud: FakeCloud, val folder: File, private val clock: 
     private lateinit var scope: CoroutineScope
     private val started = mutableListOf<FakeTdlib>()
 
-    /** @param ready дождаться входа. Без связи его не будет. */
-    suspend fun start(ready: Boolean = true) {
+    /**
+     * @param ready дождаться входа. Без связи его не будет.
+     * @param keys ключи Telegram уже введены.
+     */
+    suspend fun start(ready: Boolean = true, keys: Boolean = true) {
         td = FakeTdlib(cloud, OfficialScheme).also { started += it }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         engine = Engine(folder, td, ReversingCipher, ReversingCipher, DeviceInfo("Телефон", "Android", "1.0"), { facts(it.name) }, scope, clock, partSize = 3_000_000, cost = PasswordCost(8 * 1024, 1, 1), haste = 30)
-        engine.secrets.update { it.copy(apiId = 1, apiHash = "a") }
+        if (keys) engine.secrets.update { it.copy(apiId = 1, apiHash = "a") }
         engine.start()
         if (ready) withTimeout(10_000) { engine.account.state.first { it is SignIn.Ready } }
     }
@@ -126,9 +129,9 @@ abstract class Lab {
         home.deleteRecursively()
     }
 
-    protected suspend fun newDevice(name: String = "телефон", server: FakeCloud = cloud) = Device(server, File(home, name), clock).also {
+    protected suspend fun newDevice(name: String = "телефон", server: FakeCloud = cloud, keys: Boolean = true) = Device(server, File(home, name), clock).also {
         devices += it
-        it.start()
+        it.start(ready = keys, keys = keys)
     }
 
     protected suspend fun newArchive(): Pair<Device, FakeChat> {

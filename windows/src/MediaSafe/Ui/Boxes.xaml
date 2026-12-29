@@ -386,6 +386,11 @@
         <ui:RecoveryView />
     </DataTemplate>
 
+    <!-- Подключение телефона -->
+    <DataTemplate DataType="{x:Type ui:LinkModel}">
+        <ui:LinkView />
+    </DataTemplate>
+
     <!-- Что видит Telegram -->
     <DataTemplate DataType="{x:Type ui:PrivacyModel}">
         <DockPanel Width="452" MaxHeight="{DynamicResource BoxHeight}">
@@ -539,7 +544,7 @@
                 <ScrollViewer Visibility="{Binding Page, Converter={StaticResource Visible}, ConverterParameter=Main}">
                     <StackPanel Margin="0,4,0,14">
                         <DockPanel Margin="24,2,16,18">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xED14;" ui:Look.GlyphSize="20" Foreground="{DynamicResource Accent}" Command="{Binding SaveKeyCommand}" AutomationProperties.Name="Ключ восстановления и код для телефона" ToolTip="Ключ восстановления и код для телефона" />
+                            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xED14;" ui:Look.GlyphSize="20" Foreground="{DynamicResource Accent}" Command="{Binding LinkPhoneCommand}" AutomationProperties.Name="Код для телефона" ToolTip="Подключить телефон" />
                             <Grid DockPanel.Dock="Left" Width="72" Height="72" Margin="0,0,18,0">
                                 <Ellipse Fill="{DynamicResource Accent}" />
                                 <TextBlock Text="{Binding Initial}" Foreground="White" FontSize="28" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -570,6 +575,7 @@
                             <Slider Minimum="{x:Static ui:OptionsModel.Smallest}" Maximum="{x:Static ui:OptionsModel.Largest}" TickFrequency="5" IsSnapToTickEnabled="True" SmallChange="5" LargeChange="10" Value="{Binding Scale}" AutomationProperties.Name="Масштаб" />
                         </DockPanel>
                         <Border Style="{StaticResource Gap}" Margin="0,8" />
+                        <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE8EA;" Content="Подключить телефон" Command="{Binding LinkPhoneCommand}" />
                         <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE838;" Content="Папки на компьютере" Command="{Binding OpenFoldersCommand}" />
                         <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xEA18;" Content="Страховка от удаления" Command="{Binding OpenInsuranceCommand}" />
                         <Border Style="{StaticResource Gap}" Margin="0,8" />
@@ -589,7 +595,7 @@
                             <TextBlock Style="{StaticResource Quiet}" Text="Аккаунт Telegram" HorizontalAlignment="Center" />
                         </StackPanel>
                         <Border Style="{StaticResource Gap}" Margin="0,0,0,8" />
-                        <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления и код для телефона" Command="{Binding SaveKeyCommand}" />
+                        <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE8D7;" Content="Ключ восстановления" Command="{Binding SaveKeyCommand}" />
                         <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE72E;" Content="Сменить пароль архива" Command="{Binding ChangePasswordCommand}" />
                         <Border Style="{StaticResource Gap}" Margin="0,8" />
                         <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xF3B1;" Content="Выйти из Telegram" Command="{Binding SignOutCommand}" ui:Look.Ink="{DynamicResource RedText}" Foreground="{DynamicResource RedText}" />

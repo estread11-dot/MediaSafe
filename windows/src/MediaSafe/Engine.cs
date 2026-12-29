@@ -44,6 +44,7 @@ public sealed class Engine
         Secrets = new SecretStore(paths.Secrets, cipher);
         Keys = new KeyStore(paths.Key, cipher, cost);
         Catalog = new Catalog(paths.Catalog);
+        Typed = new TypedStore(paths.Typed, Keys);
         Cache = new Cache(paths.Cache, () => Options.Current.CacheLimit);
         Outbox = new Outbox(paths.Queue, cipher);
         var td = new TdClient(transport);
@@ -119,6 +120,10 @@ public sealed class Engine
     public OptionsStore Options { get; }
     public SecretStore Secrets { get; }
     public KeyStore Keys { get; }
+
+    /// <summary>Недописанные сообщения.</summary>
+    public TypedStore Typed { get; }
+
     public Catalog Catalog { get; }
     public Cache Cache { get; }
     public Outbox Outbox { get; }
@@ -176,6 +181,18 @@ public sealed class Engine
         Look();
     }
 
+    /// <summary>
+    /// Код, по которому телефон подключится сам. Null, если пароль архива не подошёл: его спрашивают, чтобы код не
+    /// достался тому, кто подошёл к открытому компьютеру.
+    /// </summary>
+    public async Task<string?> Link(string password)
+    {
+        if (!await Task.Run(() => Keys.IsRight(password)).ConfigureAwait(false)) return null;
+        var secrets = Secrets.Current;
+        var groups = Catalog.All.Select(archive => new LinkedGroup(archive.ChatId, archive.Title, archive.IsChannel)).ToList();
+        return Keys.Link(new LinkInfo(secrets.ApiId, secrets.ApiHash, await Account.Phone().ConfigureAwait(false), groups), password);
+    }
+
     /// <summary>Меняет название, категорию, комментарий или дату. Оригинал заново не отправляется.</summary>
     /// <exception cref="TdError">Прежнюю карточку не удалось прочитать, а вместе с ней пропала бы миниатюра.</exception>
     public async Task Edit(long chatId, string id, Func<ItemCard, ItemCard> change, CancellationToken stop = default)
@@ -189,8 +206,11 @@ public sealed class Engine
         if (next != card) Packer.Send(chatId, next, thumb);
     }
 
-    /// <summary>Отправляет текстовое сообщение. В Telegram, как и всё остальное, попадает только шифр.</summary>
-    public string Write(long chatId, string category, string text) => Packer.Write(chatId, category, text).Id;
+    /// <summary>Отправляет текстовое сообщение. В Telegram, как и всё остальное, попадает только шифр. Длинное делится на несколько.</summary>
+    public void Write(long chatId, string category, string text)
+    {
+        foreach (var part in ItemCard.PartsOf(text)) Packer.Write(chatId, category, part);
+    }
 
     /// <summary>Новая категория. Пустая категория тоже видна на всех устройствах.</summary>
     /// <param name="chatId">Группа.</param>

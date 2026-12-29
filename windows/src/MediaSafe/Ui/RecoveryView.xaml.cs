@@ -10,10 +10,10 @@ public partial class RecoveryView
 
     private void OnKey(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter) Open();
+        if (e.Key == Key.Enter) Save();
     }
 
-    private void OnShow(object sender, RoutedEventArgs e) => Open();
+    private void OnSave(object sender, RoutedEventArgs e) => Save();
 
-    private void Open() => ((RecoveryModel)DataContext).Show(Secret.Password).Watch("Ключ восстановления");
+    private void Save() => ((RecoveryModel)DataContext).Save(Secret.Password).Watch("Ключ восстановления");
 }

@@ -323,6 +323,7 @@ class FakeTdlib(private val cloud: FakeCloud, private val check: SchemeCheck? = 
                 put("id", 777)
                 put("first_name", words[0])
                 put("last_name", words.getOrElse(1) { "" })
+                put("phone_number", "79990000001")
                 put("is_premium", true)
             }
             "loadChats" -> {
