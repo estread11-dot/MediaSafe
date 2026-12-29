@@ -1,4 +1,5 @@
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MediaSafe.Papers;
@@ -20,24 +21,188 @@ public sealed record LockChoice(int Minutes)
     public string Text => Minutes == 0 ? "Никогда" : $"Через {Words.Count(Minutes, "минуту", "минуты", "минут")}";
 }
 
+/// <summary>Страницы настроек. Называются так же, как в Telegram, а внутри то, что есть в этой программе.</summary>
+public enum OptionsPage { Main, Account, Notices, Privacy, Chats, Folders, Advanced, Sound, Motion }
+
+/// <summary>Переключатель раздела на полосе слева.</summary>
+public sealed class SectionSwitch(OptionsStore options, Section section, string title)
+{
+    public string Title { get; } = title;
+
+    public bool IsOn
+    {
+        get => !options.Current.HiddenSections.Contains(section);
+        set => options.Update(known => known with { HiddenSections = value ? [.. known.HiddenSections.Where(hidden => hidden != section)] : [.. known.HiddenSections.Append(section).Distinct()] });
+    }
+}
+
 /// <summary>Настройки. Всё применяется сразу.</summary>
 public sealed partial class OptionsModel : DialogModel
 {
     private readonly Engine engine;
     private readonly Themes themes;
     private readonly Action<DialogModel> ask;
+    private readonly DispatcherTimer scaling;
     private bool isMeasuring;
 
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(Title), nameof(IsMain))] private OptionsPage page;
     [ObservableProperty] private string cacheUsed = "";
+
+    /// <summary>Масштаб на ползунке, в процентах.</summary>
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ScaleText), nameof(IsUsualScale))] private double scale;
     [ObservableProperty] private PaperView? paper;
 
-    public OptionsModel(Engine engine, Themes themes, Action<DialogModel> ask)
+    private readonly Func<long, Emblem> emblemOf;
+
+    /// <param name="engine">Программа без окна.</param>
+    /// <param name="themes">Светлая или тёмная тема.</param>
+    /// <param name="ask">Показать окошко.</param>
+    /// <param name="emblemOf">Логотип группы: он виден в страховке.</param>
+    public OptionsModel(Engine engine, Themes themes, Action<DialogModel> ask, Func<long, Emblem> emblemOf)
     {
-        (this.engine, this.themes, this.ask) = (engine, themes, ask);
+        (this.engine, this.themes, this.ask, this.emblemOf) = (engine, themes, ask, emblemOf);
         CacheChoices = With([.. new[] { 200L << 20, 1L << 30, 5L << 30, 10L << 30, 25L << 30, 50L << 30, 100L << 30 }.Select(bytes => new CacheChoice(bytes))], new CacheChoice(engine.Options.Current.CacheLimit), choice => choice.Bytes);
         LockChoices = With([.. new[] { 1, 5, 15, 30, 60, 0 }.Select(minutes => new LockChoice(minutes))], new LockChoice(engine.Options.Current.LockAfterMinutes), choice => choice.Minutes);
+        Sections = [.. SectionTab.Names.Where(name => name.Section != Section.All).Select(name => new SectionSwitch(engine.Options, name.Section, name.Title))];
+        scale = engine.Options.Current.Scale is > 0 and var percent ? percent : Usual;
+        // Окно меняет размер, только когда ползунок отпустили: иначе он уезжал бы из-под мыши.
+        scaling = new DispatcherTimer(TimeSpan.FromMilliseconds(200), DispatcherPriority.Background, (_, _) => ApplyScale(), Dispatcher.CurrentDispatcher);
+        scaling.Stop();
+        Closed += scaling.Stop;
         Refresh();
     }
+
+    public string Title => Page switch
+    {
+        OptionsPage.Account => "Мой аккаунт",
+        OptionsPage.Notices => "Уведомления и звуки",
+        OptionsPage.Privacy => "Конфиденциальность",
+        OptionsPage.Chats => "Настройки чатов",
+        OptionsPage.Folders => "Папки с чатами",
+        OptionsPage.Advanced => "Продвинутые настройки",
+        OptionsPage.Sound => "Звук и видео",
+        OptionsPage.Motion => "Заряд батареи и анимация",
+        _ => "Настройки",
+    };
+
+    public bool IsMain => Page == OptionsPage.Main;
+
+    [RelayCommand]
+    private void Open(OptionsPage to) => Page = to;
+
+    /// <summary>Со страницы — к списку страниц, и только оттуда наружу.</summary>
+    public override bool StepBack()
+    {
+        if (IsMain) return false;
+        Page = OptionsPage.Main;
+        return true;
+    }
+
+    [RelayCommand]
+    private void Back() => StepBack();
+
+    // Масштаб
+
+    public const double Usual = 100, Smallest = 80, Largest = 200;
+
+    public string ScaleText => $"{Scale:0}%";
+
+    public bool IsUsualScale
+    {
+        get => Scale == Usual;
+        set
+        {
+            if (value) Scale = Usual;
+            else if (IsUsualScale) Scale = 125;
+        }
+    }
+
+    partial void OnScaleChanged(double value)
+    {
+        scaling.Stop();
+        scaling.Start();
+    }
+
+    private void ApplyScale()
+    {
+        if (System.Windows.Input.Mouse.LeftButton == System.Windows.Input.MouseButtonState.Pressed) return;
+        scaling.Stop();
+        engine.Options.Update(options => options with { Scale = Scale == Usual ? 0 : (int)Scale });
+    }
+
+    // Уведомления
+
+    public bool TellWhenSent
+    {
+        get => engine.Options.Current.TellWhenSent;
+        set => engine.Options.Update(options => options with { TellWhenSent = value });
+    }
+
+    public bool TellTroubles
+    {
+        get => engine.Options.Current.TellTroubles;
+        set => engine.Options.Update(options => options with { TellTroubles = value });
+    }
+
+    public bool TellAloud
+    {
+        get => engine.Options.Current.TellAloud;
+        set => engine.Options.Update(options => options with { TellAloud = value });
+    }
+
+    // Лента
+
+    /// <summary>Снимки, добавленные вместе, собирать в альбом.</summary>
+    public bool GroupsPictures
+    {
+        get => engine.Options.Current.GroupPictures;
+        set => engine.Options.Update(options => options with { GroupPictures = value });
+    }
+
+    public IReadOnlyList<SectionSwitch> Sections { get; }
+
+    // Звук
+
+    public double Volume
+    {
+        get => engine.Options.Current.Volume;
+        set => engine.Options.Update(options => options with { Volume = Math.Round(value, 2) });
+    }
+
+    public Repeat VideoRepeat
+    {
+        get => engine.Options.Current.VideoRepeat;
+        set
+        {
+            engine.Options.Update(options => options with { VideoRepeat = value });
+            OnPropertyChanged();
+        }
+    }
+
+    public Repeat MusicRepeat
+    {
+        get => engine.Options.Current.MusicRepeat;
+        set
+        {
+            engine.Options.Update(options => options with { MusicRepeat = value });
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Инструкция ложится рядом с программой, когда её ставит установщик.</summary>
+    public bool HasHelp => File.Exists(Links.Help);
+
+    [RelayCommand]
+    private static void OpenHelp() => Links.Site(Links.Help);
+
+    [RelayCommand]
+    private void OpenFolders() => ask(new FoldersModel(engine, ask));
+
+    [RelayCommand]
+    private void OpenInsurance() => ask(new InsuranceModel(engine, emblemOf, ask));
+
+    [RelayCommand]
+    private void ShowAbout() => ask(NoteModel.About());
 
     public string Account => engine.Account.State.Value is SignIn.Ready { Name.Length: > 0 } ready ? ready.Name : "Telegram";
     public string Initial => Glyphs.Initial(Account);

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using System.Text;
 using MediaSafe.Crypto;
 using MediaSafe.Files;
 using MediaSafe.Media;
@@ -121,6 +122,51 @@ public sealed class Packer(KeyStore keys, Outbox outbox, Catalog catalog, Cache 
         {
             outbox.Abandon(card.Id);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Текстовое сообщение. В архиве это такой же материал, как и файл: внутри лежит сам текст, он же стоит в комментарии.
+    /// Поэтому формат прежний, а программы, которые о сообщениях не знают, показывают файл с этим текстом.
+    /// </summary>
+    public ItemCard Write(long chatId, string category, string text)
+    {
+        using var key = keys.Lease() ?? throw new InvalidOperationException("Архив заперт");
+        var (id, card) = (DocName.NewId(), DocName.Card(DocName.NewId()));
+        var data = Encoding.UTF8.GetBytes(text);
+        var content = key.For(KeyPurpose.Content);
+        var place = outbox.Draft(card.Id);
+        try
+        {
+            Room(place, data.Length);
+            var name = DocName.Data(id, 0);
+            using var sealed_ = new MemoryStream();
+            using (var sealer = new Sealer(sealed_, content, name.Bound(1)))
+            {
+                sealer.Write(data);
+                sealer.Finish();
+            }
+            SafeFile.Write(Path.Combine(place, name.ToString()), sealed_.ToArray());
+            var now = serverNow();
+            var item = new ItemCard
+            {
+                Id = id, At = now, Added = now, Created = now, Name = ItemCard.NoteName, Type = ItemType.File, Mime = ItemCard.NoteMime, Size = data.Length, Part = partSize, Category = category, Comment = text,
+                Print = Convert.ToHexStringLower(HMACSHA256.HashData(key.For(KeyPurpose.Fingerprint), data)),
+            };
+            ImmutableArray<ShipmentFile> files = [new ShipmentFile { Name = name.ToString(), Size = sealed_.Length }, Seal(place, card, item, [], key)];
+            var home = outbox.Accept(new Shipment { Id = card.Id, ChatId = chatId, About = id, Created = now, Files = files });
+            catalog.Change(home, archive => archive.With(item, card.ToString()));
+            return item;
+        }
+        catch
+        {
+            outbox.Abandon(card.Id);
+            throw;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(content);
+            CryptographicOperations.ZeroMemory(data);
         }
     }
 

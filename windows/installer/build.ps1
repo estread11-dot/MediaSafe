@@ -12,6 +12,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Программа не собралась.' }
 Copy-Item (Join-Path $root 'licenses') (Join-Path $app 'licenses') -Recurse
 Copy-Item (Join-Path (Split-Path $root) 'LICENSE') (Join-Path $app 'licenses\MediaSafe.txt')
 
+# Инструкция открывается прямо из настроек программы. Без Python программа соберётся и так, просто без неё.
+$python = Get-Command python -ErrorAction SilentlyContinue
+if ($python) {
+    $docs = Join-Path (Split-Path $root) 'docs'
+    & $python.Source (Join-Path $docs 'page.py') (Join-Path $docs 'Инструкция.md') (Join-Path $app 'Инструкция.html') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Инструкция не собралась.' }
+}
+
 $compiler = 'HKCU:', 'HKLM:' | ForEach-Object { "$_\Software\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1", "$_\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1" } |
     Where-Object { Test-Path $_ } | ForEach-Object { Join-Path (Get-ItemProperty $_).InstallLocation 'ISCC.exe' } | Select-Object -First 1
 if (-not $compiler) { throw 'Не найден Inno Setup 6: https://jrsoftware.org/isdl.php' }

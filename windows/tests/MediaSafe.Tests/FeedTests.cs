@@ -75,9 +75,7 @@ public sealed class FeedTests : LabTests
         Assert.True(shell.IsFeed);
         Assert.Equal($"[2 января {year - 1}] давно [26 декабря] а [27 декабря] б в", Look(shell));
         var last = (MessageRow)shell.Feed.Rows[^1];
-        Assert.Equal(("21:30", true, new DateTime(year, 12, 27)), (last.Time, last.IsLast, last.Day));
-        // Между «б» и «в» прошло полдня, поэтому логотип стоит у обоих.
-        Assert.True(((MessageRow)shell.Feed.Rows[^2]).IsLast);
+        Assert.Equal(("21:30", new DateTime(year, 12, 27), "Мой архив"), (last.Time, last.Day, last.Emblem!.Name));
         Assert.Empty(shell.Rows);
 
         // Тот же архив галереей: там свой порядок, по дате съёмки.
@@ -89,9 +87,30 @@ public sealed class FeedTests : LabTests
     });
 
     [Fact]
+    public Task Pictures_go_one_by_one_unless_albums_are_wanted() => OnScreen(async () =>
+    {
+        var (device, chat) = await NewArchive();
+        for (var i = 0; i < 4; i++) Put(device, chat, $"{i}.jpg", $"2027-01-02 10:00:0{i}");
+        Put(device, chat, "видео.mp4", "2027-01-02 10:00:05");
+        var shell = Open(device);
+        var day = DateTime.Today.Year == 2027 ? "[2 января]" : "[2 января 2027]";
+        Assert.Equal((false, $"{day} 0 1 2 3 видео"), (shell.GroupsPictures, Look(shell)));
+        Assert.All(shell.Feed.Rows.OfType<PictureRow>(), row => Assert.Single(row.Tiles));
+
+        shell.GroupsPictures = true;
+        Assert.Equal($"{day} 0+1+2+3+видео", Look(shell));
+        Assert.True(device.Engine.Options.Current.GroupPictures);
+        shell.GroupsPictures = false;
+        Assert.Equal($"{day} 0 1 2 3 видео", Look(shell));
+        // Снимок, который стоял в альбоме, снова занимает всю ширину сообщения.
+        Assert.Equal(430, shell.Feed.Rows.OfType<PictureRow>().First().Width);
+    });
+
+    [Fact]
     public Task Pictures_added_together_become_an_album() => OnScreen(async () =>
     {
         var (device, chat) = await NewArchive();
+        device.Engine.Options.Update(options => options with { GroupPictures = true });
         var foxes = device.Engine.AddCategory(chat.ChatId, "Лисы");
         for (var i = 0; i < 12; i++) Put(device, chat, $"{i}.jpg", $"2027-01-02 10:00:{i:00}", foxes);
         Put(device, chat, "видео.mp4", "2027-01-02 10:00:30", foxes);
@@ -103,15 +122,12 @@ public sealed class FeedTests : LabTests
         Assert.Equal("[2 января 2027] 0+1+2+3+4+5+6+7+8+9 10+11+видео подпись другая песня позже".Replace(DateTime.Today.Year == 2027 ? " 2027" : " нет", ""), Look(shell));
         var rows = shell.Feed.Rows.OfType<MessageRow>().ToList();
         Assert.Equal(["", "", "у реки", "", ""], rows.OfType<PictureRow>().Select(row => row.Caption));
-        // Категория подписана один раз, в начале ряда, а логотип стоит в конце.
-        Assert.Equal([true, false, false, false, false, false], rows.Select(row => row.ShowsName));
-        Assert.Equal([false, false, true, false, false, true], rows.Select(row => row.IsLast));
-        Assert.Equal("Лисы", rows[0].Emblem!.Name);
-        Assert.Equal("Мой архив", rows[^1].Emblem!.Name);
+        // Над каждым сообщением стоит его категория, а если её нет, то группа.
+        Assert.Equal(["Лисы", "Лисы", "Лисы", "Мой архив", "Мой архив", "Мой архив"], rows.Select(row => row.Emblem!.Name));
 
         shell.Place = shell.Places.OfType<CategoryRow>().First();
         Assert.Equal(3, shell.Feed.Rows.OfType<MessageRow>().Count());
-        Assert.DoesNotContain(shell.Feed.Rows.OfType<MessageRow>(), row => row.ShowsName);
+        Assert.All(shell.Feed.Rows.OfType<MessageRow>(), row => Assert.Equal("Лисы", row.Emblem!.Name));
 
         // Пришло новое: прежние сообщения остались теми же самыми, ничего не мигает.
         var before = shell.Feed.Rows.ToList();

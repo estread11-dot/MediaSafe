@@ -189,6 +189,9 @@ public sealed class Engine
         if (next != card) Packer.Send(chatId, next, thumb);
     }
 
+    /// <summary>Отправляет текстовое сообщение. В Telegram, как и всё остальное, попадает только шифр.</summary>
+    public string Write(long chatId, string category, string text) => Packer.Write(chatId, category, text).Id;
+
     /// <summary>Новая категория. Пустая категория тоже видна на всех устройствах.</summary>
     /// <param name="chatId">Группа.</param>
     /// <param name="name">Название.</param>

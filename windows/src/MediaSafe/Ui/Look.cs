@@ -18,6 +18,7 @@ public static class Look
     public static readonly DependencyProperty RadiusProperty = Make("Radius", new CornerRadius(12));
     public static readonly DependencyProperty HoverProperty = Make<Brush?>("Hover", null);
     public static readonly DependencyProperty PressedProperty = Make<Brush?>("Pressed", null);
+    public static readonly DependencyProperty InkProperty = Make<Brush?>("Ink", null);
     public static readonly DependencyProperty IsBlankProperty = Make("IsBlank", true);
 
     public static readonly DependencyProperty WatchBlankProperty =
@@ -39,6 +40,9 @@ public static class Look
     public static void SetHover(DependencyObject item, Brush? value) => item.SetValue(HoverProperty, value);
     public static Brush? GetPressed(DependencyObject item) => (Brush?)item.GetValue(PressedProperty);
     public static void SetPressed(DependencyObject item, Brush? value) => item.SetValue(PressedProperty, value);
+    /// <summary>Цвет значка в строке меню.</summary>
+    public static Brush? GetInk(DependencyObject item) => (Brush?)item.GetValue(InkProperty);
+    public static void SetInk(DependencyObject item, Brush? value) => item.SetValue(InkProperty, value);
     public static bool GetIsBlank(DependencyObject item) => (bool)item.GetValue(IsBlankProperty);
     public static void SetIsBlank(DependencyObject item, bool value) => item.SetValue(IsBlankProperty, value);
     public static bool GetWatchBlank(DependencyObject item) => (bool)item.GetValue(WatchBlankProperty);

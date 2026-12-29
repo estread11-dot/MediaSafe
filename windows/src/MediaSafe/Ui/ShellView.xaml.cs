@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -22,6 +23,12 @@ public partial class ShellView
 
     /// <summary>Лента стоит в самом низу и должна там оставаться, когда приходит новое.</summary>
     private bool isAtBottom = true;
+
+    /// <summary>Лента уже собирается вниз.</summary>
+    private bool isGoingDown;
+
+    /// <summary>Что было наверху, пока ленту меняют.</summary>
+    private (FeedRow? Row, double Y) held;
 
     public ShellView()
     {
@@ -47,27 +54,46 @@ public partial class ShellView
     private void Follow(ShellModel model)
     {
         model.PropertyChanged += OnModelChanged;
+        model.Feed.Changing += OnFeedChanging;
         model.Feed.Changed += OnFeedChanged;
         model.Feed.Revealed += OnRevealed;
+        model.Sent += OnSent;
     }
 
     private void Leave(ShellModel model)
     {
         model.PropertyChanged -= OnModelChanged;
+        model.Feed.Changing -= OnFeedChanging;
         model.Feed.Changed -= OnFeedChanged;
         model.Feed.Revealed -= OnRevealed;
+        model.Sent -= OnSent;
     }
 
     private ShellModel Model => (ShellModel)DataContext;
 
     public void FocusSearch() => SearchField.Focus();
 
+    /// <summary>Начали печатать, не выбрав поле: буквы попадают в сообщение, как в Telegram.</summary>
+    public bool Type(string text)
+    {
+        // Пробел нажимает выбранную с клавиатуры кнопку, и в сообщении ему делать нечего.
+        if (!Model.CanAttach || Model.IsPicking || text.Length == 0 || char.IsControl(text[0]) || char.IsWhiteSpace(text[0])) return false;
+        Letter.Focus();
+        Letter.CaretIndex = Letter.Text.Length;
+        Letter.SelectedText = text;
+        Letter.CaretIndex = Letter.Text.Length;
+        return true;
+    }
+
+    /// <summary>Открыли группу или категорию мышью: можно сразу писать.</summary>
+    private void OnPlaceUp(object sender, MouseButtonEventArgs e) => Dispatcher.BeginInvoke(DispatcherPriority.Input, () => Letter.Focus());
+
     private void OnModelChanged(object? sender, PropertyChangedEventArgs change)
     {
         if (change.PropertyName == nameof(ShellModel.IsDrawerOpen)) MoveDrawer(Model.IsDrawerOpen);
         if (change.PropertyName is nameof(ShellModel.Videos) or nameof(ShellModel.IsFeed)) LookSoon();
         // Другая категория показывается с начала, а лента с конца: новое в ней внизу.
-        if (change.PropertyName is not (nameof(ShellModel.Place) or nameof(ShellModel.Search) or nameof(ShellModel.Sort) or nameof(ShellModel.View))) return;
+        if (change.PropertyName is not (nameof(ShellModel.Place) or nameof(ShellModel.Section) or nameof(ShellModel.GroupsPictures) or nameof(ShellModel.Search) or nameof(ShellModel.Sort) or nameof(ShellModel.View))) return;
         (Items.Template.FindName("Scroll", Items) as ScrollViewer)?.ScrollToTop();
         isAtBottom = true;
         ToBottom();
@@ -104,30 +130,48 @@ public partial class ShellView
         e.Handled = true;
     }
 
-    private void OnFeedChanged()
+    private void OnFeedChanging() => held = isAtBottom || scroll is null ? default : Top();
+
+    private void OnFeedChanged(bool replaced)
     {
         if (isAtBottom) ToBottom();
+        // Пришло сразу много, например прочитался каталог: то, на что смотрят, должно остаться на месте.
+        else if (replaced && held.Row is not null && Model.Feed.Rows.Contains(held.Row)) Bring(held.Row, held.Y, DispatcherPriority.Loaded);
+        held = default;
         LookSoon();
     }
 
-    /// <summary>Высота строк, до которых ещё не докрутили, известна лишь примерно, поэтому до самого низа доходим в несколько шагов.</summary>
-    private void ToBottom() => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
-    {
-        if (scroll is null || !Messages.IsVisible) return;
-        for (var step = 0; step < 6; step++)
-        {
-            scroll.ScrollToBottom();
-            Messages.UpdateLayout();
-            if (scroll.VerticalOffset >= scroll.ScrollableHeight - 1) break;
-        }
-        isAtBottom = true;
-    });
+    /// <summary>Сообщение, которое сейчас наверху, и где стоит его начало.</summary>
+    private (FeedRow? Row, double Y) Top() => Rows().LastOrDefault(row => row.Y <= Above);
 
-    private void OnRevealed(FeedRow row)
+    /// <summary>Высота строк, до которых ещё не докрутили, известна лишь примерно, поэтому до самого низа доходим в несколько шагов.</summary>
+    private void ToBottom()
+    {
+        // Попросить об этом могут сразу несколько перемен подряд, а в длинной ленте каждый такой проход стоит долей секунды.
+        if (isGoingDown) return;
+        isGoingDown = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            isGoingDown = false;
+            if (scroll is null || !Messages.IsVisible) return;
+            for (var step = 0; step < 6; step++)
+            {
+                scroll.ScrollToBottom();
+                Messages.UpdateLayout();
+                if (scroll.VerticalOffset >= scroll.ScrollableHeight - 1) break;
+            }
+            isAtBottom = true;
+        });
+    }
+
+    private void OnRevealed(FeedRow row) => Bring(row, row is DayRow ? 0 : Above, DispatcherPriority.Background);
+
+    /// <summary>Ставит строку на нужную высоту от верха ленты.</summary>
+    private void Bring(FeedRow row, double to, DispatcherPriority when)
     {
         isAtBottom = false;
         // Лента ещё строится: показываем найденное, когда она будет готова.
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        Dispatcher.BeginInvoke(when, () =>
         {
             if (scroll is null) return;
             for (var step = 0; step < 12; step++)
@@ -138,7 +182,7 @@ public partial class ShellView
                     Messages.ScrollIntoView(row);
                     continue;
                 }
-                var off = place.TransformToAncestor(scroll).Transform(default).Y - (row is DayRow ? 0 : Above);
+                var off = place.TransformToAncestor(scroll).Transform(default).Y - to;
                 if (Math.Abs(off) < 2) break;
                 var before = scroll.VerticalOffset;
                 scroll.ScrollToVerticalOffset(before + off);
@@ -150,6 +194,41 @@ public partial class ShellView
     }
 
     private void OnDown(object sender, RoutedEventArgs e) => ToBottom();
+
+    /// <summary>Своё сообщение видно сразу, даже если ленту до этого прокрутили вверх.</summary>
+    private void OnSent()
+    {
+        isAtBottom = true;
+        ToBottom();
+    }
+
+    /// <summary>Enter отправляет, а с Shift начинает новую строку, как в Telegram.</summary>
+    private void OnLetterKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
+        Model.SendCommand.Execute(null);
+        e.Handled = true;
+    }
+
+    /// <summary>Открывает панель смайликов самой Windows, ту же, что по Win и точке.</summary>
+    private void OnEmoji(object sender, RoutedEventArgs e)
+    {
+        const byte windows = 0x5B, dot = 0xBE;
+        const uint up = 2;
+        Letter.Focus();
+        PressKey(windows, 0, 0, 0);
+        PressKey(dot, 0, 0, 0);
+        PressKey(dot, 0, up, 0);
+        PressKey(windows, 0, up, 0);
+    }
+
+    [LibraryImport("user32", EntryPoint = "keybd_event")]
+    private static partial void PressKey(byte key, byte scan, uint flags, nuint extra);
+
+    private void OnFind(object sender, RoutedEventArgs e) => FocusSearch();
+
+    /// <summary>В узком окне сведения ложатся поверх ленты, а в широком стоят рядом с ней.</summary>
+    private void OnSize(object sender, SizeChangedEventArgs e) => Grid.SetColumn(InfoSide, e.NewSize.Width < 1060 ? 2 : 3);
 
     private void LookSoon()
     {
@@ -248,7 +327,18 @@ public partial class ShellView
 
     private void OnDrawerVeil(object sender, MouseButtonEventArgs e) => Model.IsDrawerOpen = false;
 
-    private void OnFeedSize(object sender, SizeChangedEventArgs e) => (DataContext as ShellModel)?.Fit(e.NewSize.Width - 26);
+    /// <summary>
+    /// При другой ширине картинки другого размера. На экране должно остаться то сообщение, которое на нём и было: сведения
+    /// справа открывают не для того, чтобы потом искать своё место заново.
+    /// </summary>
+    private void OnFeedSize(object sender, SizeChangedEventArgs e)
+    {
+        if (DataContext is not ShellModel model) return;
+        var seen = scroll is null || isAtBottom || !e.WidthChanged ? default : Top();
+        model.Fit(e.NewSize.Width - 26);
+        if (seen.Row is not null) Bring(seen.Row, seen.Y, DispatcherPriority.Loaded);
+        else if (isAtBottom && e.WidthChanged) ToBottom();
+    }
 
     /// <summary>Меню кнопки открывается и левой кнопкой мыши, сразу под ней.</summary>
     private void OnMenu(object sender, RoutedEventArgs e)
@@ -268,6 +358,15 @@ public partial class ShellView
 
     private static T Of<T>(object sender) => (T)((FrameworkElement)sender).DataContext;
 
+    private void OnCopy(object sender, RoutedEventArgs e) => Model.Copy(Of<ItemModel>(sender));
+
+    /// <summary>Пока что-то выбрано, нажатие на сообщение тоже выбирает.</summary>
+    private void OnNoteUp(object sender, MouseButtonEventArgs e)
+    {
+        if (Model.IsPicking) Model.TogglePicked(Of<ItemModel>(sender));
+    }
+
+    private void OnOpenTelegram(object sender, RoutedEventArgs e) => Model.OpenTelegramCommand.Execute(Of<PlaceRow>(sender));
     private void OnPick(object sender, RoutedEventArgs e) => Model.TogglePicked(Of<ItemModel>(sender));
     private void OnShowInFeed(object sender, RoutedEventArgs e) => Model.ShowInFeed(Of<ItemModel>(sender));
     private void OnEdit(object sender, RoutedEventArgs e) => Model.Edit(Of<ItemModel>(sender));

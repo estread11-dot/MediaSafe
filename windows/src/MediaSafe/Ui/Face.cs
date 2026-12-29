@@ -9,7 +9,7 @@ namespace MediaSafe.Ui;
 /// <summary>Круглый логотип группы или категории: картинка, эмодзи или первая буква на цветном кружке.</summary>
 public sealed class Face : FrameworkElement
 {
-    private static readonly Typeface Letters = new(new FontFamily("Segoe UI, Segoe UI Emoji"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+    private static readonly Typeface Letters = new(new FontFamily("pack://application:,,,/MediaSafe;component/Assets/Fonts/#Open Sans, Segoe UI Emoji"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
     public static readonly DependencyProperty PictureProperty = Property<BitmapSource?>(nameof(Picture), null);
     public static readonly DependencyProperty FillProperty = Property<Brush?>(nameof(Fill), null);

@@ -32,6 +32,10 @@ public sealed partial class AppModel : ObservableObject
     private int ticks;
     private bool isWatched = true;
 
+    /// <summary>Сколько файлов уходит в этот раз и сказано ли уже, что Telegram что-то не принял.</summary>
+    private int leaving;
+    private bool isTroubleTold;
+
     [ObservableProperty] private object? screen;
     [ObservableProperty] private DialogModel? dialog;
     [ObservableProperty] private string notice = "";
@@ -50,6 +54,9 @@ public sealed partial class AppModel : ObservableObject
         ShowScreen();
         timer.Start();
     }
+
+    /// <summary>Есть новость, а окно может быть не на виду: значок на панели задач должен мигнуть.</summary>
+    public event Action<bool>? Attention;
 
     /// <summary>Окно на экране: без него незачем тратить силы на обновление картинки.</summary>
     public bool IsWatched
@@ -195,12 +202,28 @@ public sealed partial class AppModel : ObservableObject
                 return;
             }
         }
+        LookAtOutbox();
         if (!IsWatched) return;
         (Screen as LockModel)?.Refresh();
         // Пока каталог читается, он меняется непрерывно. Перерисовывать всё чаще раза в секунду незачем.
         if (!engine.Synchronizer.View.IsBusy || ticks % 4 == 0) Shell?.Refresh(calm: true);
         else Shell?.Status.Refresh(now);
         if (ticks % 4 == 0) Dialog?.Refresh();
+    }
+
+    /// <summary>Замечает, когда всё ушло или когда Telegram что-то не принял. Работает и при запертом архиве.</summary>
+    private void LookAtOutbox()
+    {
+        var (shipments, options) = (engine.Outbox.Items, engine.Options.Current);
+        var isTrouble = shipments.Any(shipment => engine.Uploader.TroubleOf(shipment.Id) is not null);
+        if (isTrouble && !isTroubleTold && options.TellTroubles) Attention?.Invoke(options.TellAloud);
+        isTroubleTold = isTrouble;
+        if (!shipments.IsEmpty) leaving = Math.Max(leaving, shipments.Length);
+        else if (leaving > 0)
+        {
+            if (options.TellWhenSent) Attention?.Invoke(options.TellAloud);
+            leaving = 0;
+        }
     }
 
     /// <summary>О чём спросить перед закрытием. Пусто, если спрашивать не о чем.</summary>

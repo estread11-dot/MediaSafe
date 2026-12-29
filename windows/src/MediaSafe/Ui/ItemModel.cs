@@ -1,5 +1,6 @@
 using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
+using MediaSafe.Storage;
 using MediaSafe.Vault;
 
 namespace MediaSafe.Ui;
@@ -27,7 +28,7 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
     private BitmapSource? picture;
     private string spoken = "";
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(Name), nameof(Caption), nameof(Comment), nameof(Length), nameof(About), nameof(Hint), nameof(Date), nameof(Size), nameof(IsMedia), nameof(Title), nameof(Detail))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(Name), nameof(Heading), nameof(Caption), nameof(Comment), nameof(Length), nameof(About), nameof(Hint), nameof(Date), nameof(Size), nameof(IsMedia), nameof(Title), nameof(Detail))]
     private ItemCard card = null!;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(About))] private string category = "";
@@ -53,20 +54,44 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
     public string File { get; private set; } = "";
 
     public string Name => Card.Name;
+
+    /// <summary>Заголовок в списке: у сообщения имени файла нет.</summary>
+    public string Heading => IsNote ? Kind : Card.Name;
+
     public string Comment => Card.Comment;
 
     /// <summary>Подпись под плиткой: комментарий говорит больше, чем имя файла.</summary>
     public string Caption => Card.Comment.Length > 0 ? Card.Comment.ReplaceLineEndings(" ") : Card.Name;
 
-    public string Glyph => Glyphs.Of(Card.Type);
-    public string Kind => Glyphs.Name(Card.Type);
+    public string Glyph => IsNote ? "\uE8BD" : Glyphs.Of(Card.Type);
+    public string Kind => IsNote ? "Сообщение" : Glyphs.Name(Card.Type);
     public string Length => Card.Seconds > 0 ? Words.Length(Card.Seconds) : "";
-    public string Size => Words.Size(Card.Size);
+    public string Size => IsNote ? "" : Words.Size(Card.Size);
     public string Date => Words.Date(Card.Created);
-    public string About => Category.Length > 0 ? $"{Category}, {Size}" : Size;
-    public string Hint => Card.Comment.Length > 0 ? $"{Card.Name}\n{Card.Comment}" : Card.Name;
+    public string About => IsNote ? Category : Category.Length > 0 ? $"{Category}, {Size}" : Size;
+    public string Hint => IsNote ? "" : Card.Comment.Length > 0 ? $"{Card.Name}\n{Card.Comment}" : Card.Name;
     public bool IsMedia => Card.Type != ItemType.File;
     public bool HasThumb => Card.Thumb > 0;
+
+    /// <summary>Текстовое сообщение.</summary>
+    public bool IsNote => Card.IsNote;
+
+    /// <summary>К какому разделу относится.</summary>
+    public static Section SectionOf(ItemCard card) => card.Type switch
+    {
+        ItemType.Photo => Section.Photos,
+        ItemType.Video => Section.Videos,
+        ItemType.Audio => Section.Music,
+        _ => card.IsNote ? Section.Notes : Section.Files,
+    };
+
+    /// <summary>Как материал выглядит в списке слева, когда он последний.</summary>
+    public string Preview => Card.Comment.Length > 0 ? Caption : Card.Type switch
+    {
+        ItemType.Photo => "Фотография",
+        ItemType.Video => "Видео",
+        _ => Title,
+    };
 
     /// <summary>В ленте показывается картинкой.</summary>
     public bool IsVisual => HasThumb && Card.Type is ItemType.Photo or ItemType.Video;

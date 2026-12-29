@@ -30,6 +30,9 @@ public abstract partial class DialogModel : ObservableObject
     [RelayCommand]
     public void Close() => Closed?.Invoke();
 
+    /// <summary>Esc сначала возвращает на шаг назад, если есть куда. Правда, если вернулись.</summary>
+    public virtual bool StepBack() => false;
+
     /// <summary>Выполняет дело и показывает отказ словами. Правда, если всё получилось.</summary>
     protected async Task<bool> Try(Func<Task> work)
     {
@@ -76,6 +79,10 @@ public sealed partial class QuestionModel(string title, string text, string acce
 /// <summary>Сообщение, которое надо просто прочитать.</summary>
 public sealed class NoteModel(string title, string text) : DialogModel
 {
+    /// <summary>О программе.</summary>
+    public static NoteModel About() => new($"{AppInfo.Name} {AppInfo.Version}",
+        "Telegram в Telegram: в настоящей группе лежит только шифр, а здесь вы видите всё как есть.\n\nПрограмма неофициальная и с компанией Telegram не связана. Работает через официальную библиотеку TDLib.");
+
     public string Title { get; } = title;
     public string Text { get; } = text;
 }

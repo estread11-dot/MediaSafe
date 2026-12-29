@@ -102,6 +102,9 @@ public sealed partial class EditModel : DialogModel
     }
 
     public ItemModel Item => item;
+    public string Title => item.IsNote ? "Сообщение" : "Сведения";
+    public string CommentLabel => item.IsNote ? "Текст" : "Комментарий";
+    public string CommentHint => item.IsNote ? "Напишите что-нибудь" : "Необязательно";
     public IReadOnlyList<Shelf> Shelves { get; }
     public string Facts { get; }
     public string State => item.Mark;
@@ -112,6 +115,11 @@ public sealed partial class EditModel : DialogModel
         if (Name.Trim().Length == 0)
         {
             Error = "Напишите название.";
+            return;
+        }
+        if (item.IsNote && Comment.Trim().Length == 0)
+        {
+            Error = "Сообщение не может быть пустым. Если оно не нужно, удалите его.";
             return;
         }
         // Поле показывает минуты, а в карточке есть и секунды: пока дату не трогали, она остаётся прежней.

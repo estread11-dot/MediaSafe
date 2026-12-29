@@ -10,6 +10,13 @@ public static class Glyphs
     /// <summary>Цвета кружков групп и категорий. Цвет закреплён за каждой, как в Telegram.</summary>
     private static readonly Brush[] Circles = [.. new[] { ("#FF9A7A", "#F4645C"), ("#FFC56E", "#F59A45"), ("#9BDB7C", "#4FBF67"), ("#5FE0D2", "#2BB8AB"), ("#74D3FB", "#2F9FEA") }.Select(pair => Fade(pair.Item1, pair.Item2))];
 
+    /// <summary>Теми же цветами, но гуще, написаны названия над сообщениями: на белом светлые буквы не прочитать.</summary>
+    private static readonly Brush[] Inks = [.. new[] { "#D9553B", "#CC7A16", "#3D9E54", "#2996AD", "#2A8AD0" }.Select(Solid)];
+
+    private static readonly Brush PlainInk = Solid("#6C7883");
+
+    public static Brush InkOf(Brush circle) => Array.IndexOf(Circles, circle) is >= 0 and var number ? Inks[number] : PlainInk;
+
     public static string Of(ItemType type) => type switch
     {
         ItemType.Photo => "\uE91B",
@@ -48,6 +55,13 @@ public static class Glyphs
         {
             return null;
         }
+    }
+
+    private static SolidColorBrush Solid(string color)
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+        brush.Freeze();
+        return brush;
     }
 
     private static LinearGradientBrush Fade(string from, string to)

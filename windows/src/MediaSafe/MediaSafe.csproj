@@ -21,6 +21,7 @@
   <ItemGroup>
     <Using Include="System.IO" />
     <Resource Include="Assets\*.ico" />
+    <Resource Include="Assets\Fonts\*.ttf" />
   </ItemGroup>
 
   <ItemGroup>

@@ -27,6 +27,9 @@ public enum ShelfView
     List,
 }
 
+/// <summary>Раздел на полосе слева: всё подряд или материалы одного вида.</summary>
+public enum Section { All, Photos, Videos, Music, Files, Notes }
+
 /// <summary>Видео в ленте.</summary>
 public enum FeedVideo
 {
@@ -93,6 +96,27 @@ public sealed record Options
     public ShelfView View { get; set; }
     public SortBy Sort { get; set; }
     public bool SortBackwards { get; set; }
+
+    /// <summary>Снимки, добавленные вместе, показывать одним альбомом. Иначе каждый идёт отдельным сообщением.</summary>
+    public bool GroupPictures { get; set; }
+
+    /// <summary>Справа открыты сведения о группе или категории.</summary>
+    public bool ShowInfo { get; set; }
+
+    /// <summary>Масштаб окна в процентах. Ноль — обычный.</summary>
+    public int Scale { get; set; }
+
+    /// <summary>Разделы, которые убрали с полосы слева.</summary>
+    public Section[] HiddenSections { get; set; } = [];
+
+    /// <summary>Сообщить, когда всё отправлено, если окно в это время не на виду.</summary>
+    public bool TellWhenSent { get; set; } = true;
+
+    /// <summary>Сообщить, если Telegram что-то не принял.</summary>
+    public bool TellTroubles { get; set; } = true;
+
+    /// <summary>Сообщать со звуком.</summary>
+    public bool TellAloud { get; set; } = true;
 
     /// <summary>Громкость плеера, от нуля до единицы.</summary>
     public double Volume { get; set; } = 0.8;

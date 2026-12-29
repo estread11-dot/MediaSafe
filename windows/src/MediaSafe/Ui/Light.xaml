@@ -9,15 +9,15 @@
     <SolidColorBrush x:Key="Active" Color="#419FD9" />
     <SolidColorBrush x:Key="ActiveSub" Color="#E3F2FC" />
     <SolidColorBrush x:Key="Link" Color="#168ACD" />
-    <SolidColorBrush x:Key="Ink" Color="#17191C" />
-    <SolidColorBrush x:Key="Sub" Color="#7D868F" />
-    <SolidColorBrush x:Key="Over" Color="#F1F4F6" />
-    <SolidColorBrush x:Key="Pressed" Color="#E6EBEE" />
-    <SolidColorBrush x:Key="Line" Color="#E4E8EB" />
+    <SolidColorBrush x:Key="Ink" Color="#1C1C1C" />
+    <SolidColorBrush x:Key="Sub" Color="#8E8E8E" />
+    <SolidColorBrush x:Key="Over" Color="#F1F1F1" />
+    <SolidColorBrush x:Key="Pressed" Color="#E5E5E5" />
+    <SolidColorBrush x:Key="Line" Color="#E7E7E7" />
     <SolidColorBrush x:Key="Muted" Color="#A9B4BD" />
-    <SolidColorBrush x:Key="Icon" Color="#8B959E" />
+    <SolidColorBrush x:Key="Icon" Color="#999999" />
     <SolidColorBrush x:Key="FieldLine" Color="#D5DBE0" />
-    <SolidColorBrush x:Key="SwitchOff" Color="#C3CCD3" />
+    <SolidColorBrush x:Key="SwitchOff" Color="#A0A0A0" />
     <SolidColorBrush x:Key="CheckLine" Color="#B3BDC5" />
     <SolidColorBrush x:Key="Track" Color="#D9EAF5" />
     <SolidColorBrush x:Key="Red" Color="#E5534B" />
@@ -41,6 +41,18 @@
     <SolidColorBrush x:Key="FeedThumb" Color="#E63E5468" />
     <SolidColorBrush x:Key="FeedThumbOver" Color="#FF2F4254" />
     <SolidColorBrush x:Key="FeedThumbWay" Color="#73FFFFFF" />
+    <!-- Полоса разделов слева и панель сведений справа -->
+    <SolidColorBrush x:Key="Panel" Color="#F1F1F1" />
+    <SolidColorBrush x:Key="MenuIcon" Color="#3B3B3B" />
+    <SolidColorBrush x:Key="BadgeMuted" Color="#BBBBBB" />
+    <SolidColorBrush x:Key="BubbleTime" Color="#A0ACB6" />
+    <SolidColorBrush x:Key="Rail" Color="#293A4C" />
+    <SolidColorBrush x:Key="RailOver" Color="#223141" />
+    <SolidColorBrush x:Key="RailActive" Color="#17212B" />
+    <SolidColorBrush x:Key="RailInk" Color="#8393A3" />
+    <SolidColorBrush x:Key="RailInkActive" Color="#64B9FA" />
+    <SolidColorBrush x:Key="RailBadge" Color="#5EB5F7" />
+    <SolidColorBrush x:Key="RailMuted" Color="#8393A3" />
     <SolidColorBrush x:Key="DropBack" Color="#F2FFFFFF" />
     <SolidColorBrush x:Key="TipLine" Color="#CBD5DC" />
     <SolidColorBrush x:Key="BarDone" Color="#40A7E3" />

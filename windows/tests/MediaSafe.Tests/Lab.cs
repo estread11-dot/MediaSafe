@@ -72,11 +72,14 @@ public sealed class Device : IAsyncDisposable
     public FakeTdlib Td { get; private set; } = null!;
     public Engine Engine { get; private set; } = null!;
 
+    /// <summary>Чем узнавать, что за файл. Обычно проверкам хватает расширения, но для картинок на экране нужен настоящий.</summary>
+    public IMediaProbe Probe { get; init; } = new PlainProbe();
+
     public async Task Start()
     {
         Td = new FakeTdlib(Cloud, new OfficialScheme());
         started.Add(Td);
-        Engine = new Engine(new AppPaths(Folder), Td, new PlainProbe(), new ReversingCipher(), time, partSize, cost: new PasswordCost(8 * 1024, 1, 1));
+        Engine = new Engine(new AppPaths(Folder), Td, Probe, new ReversingCipher(), time, partSize, cost: new PasswordCost(8 * 1024, 1, 1));
         Engine.Secrets.Update(known => known with { ApiId = 1, ApiHash = "a" });
         Engine.Start();
         await Engine.Account.State.When(state => state is SignIn.Ready).WaitAsync(TimeSpan.FromSeconds(10));
@@ -145,9 +148,9 @@ public abstract class LabTests : IAsyncLifetime
         }
     }
 
-    private protected async Task<Device> NewDevice(string name = "компьютер", FakeCloud? cloud = null, long partSize = 3_000_000)
+    private protected async Task<Device> NewDevice(string name = "компьютер", FakeCloud? cloud = null, long partSize = 3_000_000, IMediaProbe? probe = null)
     {
-        var device = new Device(cloud ?? Cloud, Path.Combine(Home, name), time, partSize);
+        var device = new Device(cloud ?? Cloud, Path.Combine(Home, name), time, partSize) { Probe = probe ?? new PlainProbe() };
         devices.Add(device);
         await device.Start();
         return device;

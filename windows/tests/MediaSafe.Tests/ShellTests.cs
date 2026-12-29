@@ -86,21 +86,140 @@ public sealed class ShellTests : LabTests
     }
 
     [Fact]
-    public Task Groups_unfold_into_categories_and_each_shows_its_own() => OnScreen(async () =>
+    public Task Groups_and_categories_look_like_chats_and_each_shows_its_own() => OnScreen(async () =>
     {
         var (_, _, shell) = await Filled();
-        Assert.Equal(["Мой архив", "Лисы", "Собаки", "Без категории", "Новая категория"], shell.Places.Select(row => row.Title));
-        Assert.Equal(["", "3", "1", "1", ""], shell.Places.Select(row => row.Count));
-        Assert.Equal("5 материалов", ((ArchiveRow)shell.Places[0]).About);
+        Assert.Equal(["Мой архив", "Лисы", "Собаки", "Без категории"], shell.Places.Select(row => row.Title));
+        Assert.Equal(["5", "3", "1", "1"], shell.Places.Select(row => row.Count));
+        Assert.All(shell.Places, row => Assert.Equal("", row.Badge));
+        // Видно последнее сообщение: у видео его подпись, у файла название, а у группы ещё и категория.
+        Assert.Equal([("", "Записка.txt"), ("", "Лисёнок прыгает"), ("", "Фотография"), ("", "Записка.txt")], shell.Places.Select(row => (row.Author, row.Preview)));
+        Assert.All(shell.Places, row => Assert.Matches(@"^\d\d:\d\d$", row.Time));
         Assert.StartsWith("5 материалов", shell.About);
 
         shell.Place = Category(shell, "Лисы");
         Assert.Equal(("Лисы", "Лиса 10.jpg, Лиса 9.jpg, Прыжок.mp4"), (shell.Title, Names(shell)));
         shell.Place = Category(shell, "Без категории");
         Assert.Equal("Записка.txt", Names(shell));
-        shell.ToggleExpandedCommand.Execute((ArchiveRow)shell.Places[0]);
-        Assert.Single(shell.Places);
-        Assert.Equal("Мой архив", shell.Title);
+    });
+
+    [Fact]
+    public Task Sections_leave_one_kind_and_the_panel_counts_them_all() => OnScreen(async () =>
+    {
+        var (device, _, shell) = await Filled();
+        Assert.Equal(["Все чаты", "Фото", "Видео", "Музыка", "Файлы", "Сообщения"], shell.Sections.Select(tab => tab.Title));
+        Assert.Equal(["5", "3", "1", "", "1", ""], shell.Sections.Select(tab => tab.Badge));
+        Assert.Equal(["3 фотографии", "1 видео", "1 файл"], shell.Info.Rows.Select(row => row.Text));
+        Assert.Equal(("Мой архив", true, "Закрытая группа, в ней только вы"), (shell.Info.Title, shell.Info.IsGroup, shell.Info.Secrecy));
+
+        shell.OpenSectionCommand.Execute(Section.Videos);
+        Assert.Equal((Section.Videos, "Прыжок.mp4"), (shell.Sections.Single(tab => tab.IsActive).Section, Names(shell)));
+        // В списке остались только те, где видео есть.
+        Assert.Equal(["Мой архив", "Лисы"], shell.Places.Select(row => row.Title));
+        // Поиск ищет везде, а не только среди видео.
+        shell.Search = "собаки";
+        Assert.Equal("Пёс.jpg", Names(shell));
+        shell.Search = "";
+        // Нажали на ту же строку справа ещё раз, и снова видно всё.
+        shell.FilterByCommand.Execute(Section.Videos);
+        Assert.Equal((Section.All, 5, 4), (shell.Section, Items(shell).Count, shell.Places.Count));
+
+        shell.Place = Category(shell, "Лисы");
+        Assert.Equal(("Лисы", false, true, "Категория в «Мой архив»"), (shell.Info.Title, shell.Info.IsGroup, shell.Info.IsCategory, shell.Info.Secrecy));
+        Assert.Equal(["2 фотографии", "1 видео"], shell.Info.Rows.Select(row => row.Text));
+
+        // Ненужный раздел убирают с полосы, и если он был открыт, снова видно всё.
+        shell.OpenSectionCommand.Execute(Section.Photos);
+        device.Engine.Options.Update(options => options with { HiddenSections = [Section.Photos, Section.Music] });
+        shell.Refresh();
+        Assert.Equal(["Все чаты", "Видео", "Файлы", "Сообщения"], shell.Sections.Select(tab => tab.Title));
+        Assert.Equal(Section.All, shell.Section);
+    });
+
+    [Fact]
+    public Task Messages_are_written_encrypted_and_read_by_another_device() => OnScreen(async () =>
+    {
+        const string secret = "Код от калитки совершенно секретный";
+        var (device, chat, shell) = await Filled();
+        shell.ShowAsCommand.Execute(ShelfView.Feed);
+        shell.Place = Category(shell, "Лисы");
+        shell.Typed = "  недописанное";
+        // Черновик у каждой категории свой.
+        shell.Place = Category(shell, "Собаки");
+        Assert.Equal(("", false), (shell.Typed, shell.HasTyped));
+        shell.OpenSectionCommand.Execute(Section.Photos);
+        shell.Typed = $"  {secret} \r\n вторая строка ";
+        shell.SendCommand.Execute(null);
+        Assert.Equal(("", Section.All), (shell.Typed, shell.Section));
+        var row = Assert.IsType<TextRow>(shell.Feed.Rows[^1]);
+        Assert.Equal(($"{secret} \n вторая строка", "Собаки", true), (row.Item.Comment, row.Emblem!.Name, row.Item.IsNote));
+        Assert.StartsWith(secret, Category(shell, "Собаки").Preview);
+        shell.Place = Category(shell, "Лисы");
+        Assert.Equal("  недописанное", shell.Typed);
+
+        // То же самое ещё раз: одинаковые сообщения не повторы.
+        shell.Typed = "да";
+        shell.SendCommand.Execute(null);
+        shell.Typed = "да";
+        shell.SendCommand.Execute(null);
+        await Sent(device);
+        shell.Refresh();
+        Assert.Equal(2, shell.Feed.Rows.OfType<TextRow>().Count(note => note.Item.Comment == "да"));
+        Assert.Equal("3", shell.Sections.Single(tab => tab.Section == Section.Notes).Badge);
+
+        // На сервере и на диске только шифр.
+        var needle = System.Text.Encoding.UTF8.GetBytes(secret);
+        foreach (var file in Directory.EnumerateFiles(Home, "*", SearchOption.AllDirectories)) Assert.False(File.ReadAllBytes(file).AsSpan().IndexOf(needle) >= 0, file);
+
+        var phone = await NewDevice("второй компьютер");
+        phone.Engine.Keys.Import(device.Engine.Keys.Export(Device.Password), Device.Password, Device.Password);
+        await phone.Connect(chat);
+        await Until(() => phone.Archive(chat).Items.Count == 8, "сообщения на втором устройстве");
+        var note = phone.Archive(chat).Items[row.Item.Id].Card;
+        Assert.Equal((row.Item.Comment, true), (note.Comment, note.IsNote));
+        // Внутри лежит тот же текст: его прочитает и программа, которая о сообщениях ещё не знает.
+        Assert.Equal(row.Item.Comment, System.Text.Encoding.UTF8.GetString(phone.Read(chat, note)));
+
+        // Исправить и удалить можно, как и всё остальное.
+        await device.Engine.Edit(chat.ChatId, note.Id, card => card with { Comment = "Код сменили" });
+        await See(shell, () => Category(shell, "Собаки").Preview == "Код сменили", "исправленное видно");
+        await device.Engine.Erase(chat.ChatId, device.Archive(chat).Items[note.Id].Card);
+        await See(shell, () => Category(shell, "Собаки").Preview == "Фотография", "удалённого больше нет");
+    });
+
+    [Fact]
+    public Task Only_real_changes_are_announced_to_the_window() => OnScreen(async () =>
+    {
+        var (device, _, shell) = await Filled();
+        shell.Refresh();
+        var heard = new List<string?>();
+        shell.PropertyChanged += (_, change) => heard.Add(change.PropertyName);
+        // На эти перемены лента отвечает прыжком в самый низ. Другая ширина окна и открытые сведения не повод.
+        shell.Fit(700);
+        shell.ShowsInfo = true;
+        device.Engine.Options.Update(options => options with { Volume = 0.3, Scale = 135 });
+        shell.Refresh();
+        Assert.DoesNotContain(heard, name => name is nameof(ShellModel.View) or nameof(ShellModel.Sort) or nameof(ShellModel.GroupsPictures) or nameof(ShellModel.Place) or nameof(ShellModel.Section));
+        shell.GroupsPictures = true;
+        Assert.Contains(nameof(ShellModel.GroupsPictures), heard);
+    });
+
+    [Fact]
+    public Task Reminders_stand_where_a_pinned_message_would() => OnScreen(async () =>
+    {
+        var (device, _, shell) = await Filled();
+        await See(shell, () => shell.Tip == Tip.Key, "напоминание о ключе");
+        shell.OpenTipCommand.Execute(null);
+        Asked<RecoveryModel>();
+        shell.HideTipCommand.Execute(null);
+        Assert.Equal(Tip.Insurance, shell.Tip);
+        shell.HideTipCommand.Execute(null);
+        await Asked<QuestionModel>().AgreeCommand.ExecuteAsync(null);
+        shell.Refresh();
+        Assert.Null(shell.Tip);
+        // О ключе программа напомнит в другой раз: он так и не сохранён.
+        Assert.True(shell.NeedsKeySaved);
+        Assert.True(device.Engine.Options.Current.NoInsurance);
     });
 
     [Fact]

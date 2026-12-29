@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MediaSafe.Media;
@@ -12,7 +14,7 @@ using MediaSafe.Work;
 
 namespace MediaSafe.Ui;
 
-/// <summary>Главный экран: слева группы с категориями, справа материалы.</summary>
+/// <summary>Главный экран, как в Telegram: полоса разделов, список групп и категорий, лента и сведения справа.</summary>
 public sealed partial class ShellModel : ObservableObject, IViewerHost
 {
     /// <summary>Быстрее этого человек перемен не замечает, и беречь силы незачем.</summary>
@@ -28,12 +30,17 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     private readonly Dictionary<(long, string), ItemModel> items = [];
     private readonly Dictionary<(long, string), Emblem> emblems = [];
     private readonly Dictionary<string, HeadingRow> headings = [];
-    private readonly HashSet<long> collapsed = [];
+
+    /// <summary>Недописанные сообщения: в каждой группе и категории своё.</summary>
+    private readonly Dictionary<(long, string), string> drafts = [];
     private readonly CancellationTokenSource closing = new();
 
-    private (int Catalog, int Places, string Search, Options Options, PlaceRow? Place, int Columns, DateTime Today, int Reserve) seen;
+    private (int Catalog, int Places, string Search, Options Options, PlaceRow? Place, Section Section, int Columns, DateTime Today, int Reserve) seen;
     private (int Catalog, int Outbox, int Troubles, IReadOnlyList<ItemModel> Shown) states;
-    private (int Outbox, int Places) badges = (-1, 0);
+    private (int Outbox, int Catalog, int Places, Section Section) badges = (-1, 0, 0, Section.All);
+
+    /// <summary>О ключе напомним в следующий раз: сейчас попросили не мешать.</summary>
+    private bool isKeyLater;
 
     /// <summary>Когда раскладывали материалы в последний раз и сколько это заняло.</summary>
     private (long At, TimeSpan Cost) laid;
@@ -45,6 +52,15 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     private double pictureHeight = 130;
 
     [ObservableProperty] private PlaceRow? place;
+
+    /// <summary>Раздел на полосе слева: всё подряд или материалы одного вида.</summary>
+    [ObservableProperty] private Section section;
+
+    /// <summary>Что набрано в строке внизу.</summary>
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasTyped))] private string typed = "";
+
+    /// <summary>Важное напоминание: стоит там же, где в Telegram закреплённое сообщение. Null, если напоминать не о чем.</summary>
+    [ObservableProperty] private Tip? tip;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsSearching), nameof(IsFeed))] private string search = "";
     [ObservableProperty] private string title = "";
     [ObservableProperty] private string about = "";
@@ -76,13 +92,20 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     /// <summary>Видео, которые играют прямо в ленте.</summary>
     public FeedVideos Videos { get; }
 
+    /// <summary>Группы и категории одним списком, как чаты в Telegram.</summary>
     public ObservableCollection<PlaceRow> Places { get; } = [];
+
+    /// <summary>Разделы на полосе слева. Ненужные можно убрать в настройках.</summary>
+    public ObservableCollection<SectionTab> Sections { get; } = [];
+
+    /// <summary>Сведения о выбранной группе или категории.</summary>
+    public InfoModel Info { get; } = new();
 
     /// <summary>Лента. Видна, если не выбран другой вид и ничего не ищут.</summary>
     public FeedModel Feed { get; } = new();
 
     /// <summary>Галерея и список: заголовки, плитки по несколько штук или строки.</summary>
-    public ObservableCollection<object> Rows { get; } = [];
+    public ObservableCollection<object> Rows { get; } = new LongList<object>();
 
     public bool IsSearching => Search.Trim().Length > 0;
     public bool IsPicking => Picked > 0;
@@ -93,6 +116,29 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     private ShelfView Shown => IsSearching && View == ShelfView.Feed ? ShelfView.List : View;
 
     public bool IsFeed => Shown == ShelfView.Feed;
+    public bool HasTyped => Typed.Trim().Length > 0;
+
+    /// <summary>Снимки, добавленные вместе, собраны в альбомы. Иначе каждый идёт отдельным сообщением, как в каналах Telegram.</summary>
+    public bool GroupsPictures
+    {
+        get => engine.Options.Current.GroupPictures;
+        set
+        {
+            engine.Options.Update(options => options with { GroupPictures = value });
+            Refresh();
+        }
+    }
+
+    /// <summary>Открыта панель со сведениями справа.</summary>
+    public bool ShowsInfo
+    {
+        get => engine.Options.Current.ShowInfo;
+        set
+        {
+            engine.Options.Update(options => options with { ShowInfo = value });
+            Refresh();
+        }
+    }
     public SortBy Sort => engine.Options.Current.Sort;
     public bool SortBackwards => engine.Options.Current.SortBackwards;
     public bool NeedsKeySaved => !engine.Options.Current.KeySaved;
@@ -112,12 +158,24 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         }
     }
 
-    partial void OnPlaceChanged(PlaceRow? value)
+    partial void OnPlaceChanged(PlaceRow? oldValue, PlaceRow? newValue)
+    {
+        // Недописанное остаётся там, где его начали, как черновик в Telegram.
+        if (oldValue is not null) drafts[KeyOf(oldValue)] = Typed;
+        Typed = newValue is not null && drafts.TryGetValue(KeyOf(newValue), out var draft) ? draft : "";
+        Search = "";
+        ClearPicked();
+        Refresh();
+    }
+
+    partial void OnSectionChanged(Section value)
     {
         Search = "";
         ClearPicked();
         Refresh();
     }
+
+    private static (long, string) KeyOf(PlaceRow row) => (row.ChatId, (row as CategoryRow)?.Id ?? "*");
 
     partial void OnSearchChanged(string value)
     {
@@ -135,7 +193,8 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         var isOther = fits != columns || Math.Abs(height - pictureHeight) >= 1;
         if (!Feed.Fit(width) && !isOther) return;
         (columns, pictureHeight) = (fits, height);
-        seen = default;
+        // Разложить всё заново, хотя сами материалы и настройки прежние.
+        seen.Columns = 0;
         Refresh();
     }
 
@@ -144,14 +203,13 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         Status.Refresh(engine.Account.ServerNow);
         Paper = engine.Papers.Current(IsDark);
-        var now = (Catalog: engine.Catalog.Version, Places: engine.PlacesVersion, Search, Options: engine.Options.Current, Place, columns, DateTime.Today, engine.Reserve.Version);
+        var now = (Catalog: engine.Catalog.Version, Places: engine.PlacesVersion, Search, Options: engine.Options.Current, Place, Section, columns, DateTime.Today, engine.Reserve.Version);
         // Во время загрузки каталог меняется по много раз в секунду, и в большом архиве окно только и делало бы,
         // что перекладывало плитки.
         if (now != seen && (!calm || laid.Cost < Quick || Stopwatch.GetElapsedTime(laid.At) > laid.Cost * 8))
         {
             var start = Stopwatch.GetTimestamp();
-            if (now.Options != seen.Options)
-                foreach (var name in new[] { nameof(View), nameof(IsFeed), nameof(Sort), nameof(SortBackwards), nameof(NeedsKeySaved), nameof(IsDark) }) OnPropertyChanged(name);
+            if (now.Options != seen.Options) Announce(seen.Options, now.Options);
             seen = now;
             RefreshPlaces();
             RefreshItems();
@@ -161,45 +219,144 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         }
         RefreshBadges();
         RefreshStates();
+        RefreshTip();
         if (Videos.CanResume()) OnPropertyChanged(nameof(Videos));
         OnPropertyChanged(nameof(Account));
         OnPropertyChanged(nameof(AccountInitial));
+    }
+
+    /// <summary>
+    /// Говорит окну только о том, что и правда поменялось. На смену вида лента отвечает прыжком в самый низ, и открытая
+    /// панель справа не должна сбивать место, на котором человек остановился.
+    /// </summary>
+    private void Announce(Options? before, Options after)
+    {
+        if (before?.View != after.View)
+        {
+            OnPropertyChanged(nameof(View));
+            OnPropertyChanged(nameof(IsFeed));
+        }
+        if (before?.Sort != after.Sort) OnPropertyChanged(nameof(Sort));
+        if (before?.SortBackwards != after.SortBackwards) OnPropertyChanged(nameof(SortBackwards));
+        if (before?.GroupPictures != after.GroupPictures) OnPropertyChanged(nameof(GroupsPictures));
+        if (before?.ShowInfo != after.ShowInfo) OnPropertyChanged(nameof(ShowsInfo));
+        OnPropertyChanged(nameof(NeedsKeySaved));
+        OnPropertyChanged(nameof(IsDark));
+    }
+
+    /// <summary>Сколько материалов в одном месте и какой из них последний.</summary>
+    private sealed class Tally
+    {
+        public int Count { get; private set; }
+        public Held<ItemCard>? Last { get; private set; }
+
+        public void Take(Held<ItemCard> held)
+        {
+            Count++;
+            if (Last is null || held.Card.AddedAt > Last.Card.AddedAt) Last = held;
+        }
     }
 
     private void RefreshPlaces()
     {
         var known = Places.ToList();
         var wanted = new List<PlaceRow>();
+        var totals = new int[Enum.GetValues<Section>().Length];
         foreach (var archive in engine.Catalog.All)
         {
             var row = known.OfType<ArchiveRow>().FirstOrDefault(row => row.ChatId == archive.ChatId) ?? new ArchiveRow(archive.ChatId);
             wanted.Add(row);
-            var counts = archive.Items.Values.CountBy(held => archive.CategoryOf(held.Card)).ToDictionary();
+            var whole = new Tally();
+            var parts = new Dictionary<string, Tally>();
+            foreach (var held in archive.Items.Values)
+            {
+                var kind = ItemModel.SectionOf(held.Card);
+                totals[(int)Section.All]++;
+                totals[(int)kind]++;
+                if (Section != Section.All && Section != kind) continue;
+                whole.Take(held);
+                var category = archive.CategoryOf(held.Card);
+                if (!parts.TryGetValue(category, out var part)) parts.Add(category, part = new Tally());
+                part.Take(held);
+            }
+            Fill(row, archive, archive.Title, EmblemOf(archive), whole);
+            if (whole.Last is { } last && archive.CategoryOf(last.Card) is { Length: > 0 } where) row.Author = archive.Categories[where].Card.Name;
             var lost = engine.TryPlace(archive.ChatId, out var info) && info is null;
-            row.Title = archive.Title;
-            row.Emblem = EmblemOf(archive);
-            row.IsTrouble = lost || info is { CanSend: false } or { IsOpen: true } or { AutoDelete: > 0 };
-            row.About = lost ? "группа недоступна" : info is { AutoDelete: > 0 } ? "включено автоудаление!" : info is { IsOpen: true } ? "группа стала открытой!" : info is { CanSend: false } ? "отправлять нельзя" : archive.Items.IsEmpty ? archive.IsComplete ? "пусто" : "читаю каталог…" : Words.Items(archive.Items.Count);
+            var trouble = lost ? "Группа недоступна" : info is { AutoDelete: > 0 } ? "Включено автоудаление!" : info is { IsOpen: true } ? "Группа стала открытой!" : info is { CanSend: false } ? "Отправлять нельзя" : "";
+            row.IsTrouble = trouble.Length > 0;
+            if (row.IsTrouble) (row.Author, row.Preview, row.Picture) = ("", trouble, null);
             row.IsInsured = archive.ReserveId != 0;
             row.Insurance = InsuranceModel.Describe(row.IsInsured, engine.Reserve.ViewOf(archive.ChatId));
-            row.IsExpanded = !collapsed.Contains(archive.ChatId);
-            if (!row.IsExpanded) continue;
-            foreach (var category in archive.LiveCategories) wanted.Add(Fill(category.Id, category.Name));
-            if (archive.LiveCategories.Any() && counts.ContainsKey("")) wanted.Add(Fill("", "Без категории"));
-            wanted.Add(known.OfType<NewCategoryRow>().FirstOrDefault(row => row.ChatId == archive.ChatId) ?? new NewCategoryRow(archive.ChatId) { Title = "Новая категория" });
 
-            CategoryRow Fill(string id, string name)
+            foreach (var category in archive.LiveCategories)
+                if (Section == Section.All || parts.ContainsKey(category.Id)) wanted.Add(Row(category.Id, category.Name));
+            if (archive.LiveCategories.Any() && parts.ContainsKey("")) wanted.Add(Row("", "Без категории"));
+
+            CategoryRow Row(string id, string name)
             {
                 var place = known.OfType<CategoryRow>().FirstOrDefault(row => row.ChatId == archive.ChatId && row.Id == id) ?? new CategoryRow(archive.ChatId, id);
-                (place.Title, place.Count) = (name, counts.GetValueOrDefault(id) is > 0 and var count ? count.ToString("N0") : "");
-                place.Emblem = EmblemOf(archive, id);
+                Fill(place, archive, name, id.Length == 0 ? Loose : EmblemOf(archive, id), parts.GetValueOrDefault(id) ?? new Tally());
                 return place;
             }
         }
         Places.Become(wanted);
+        RefreshSections(totals);
         NeedsInsurance = !engine.Options.Current.NoInsurance && engine.Catalog.All.Any(archive => archive.IsComplete && (archive.ReserveId == 0 || engine.Reserve.ViewOf(archive.ChatId).IsLost) && !(engine.TryPlace(archive.ChatId, out var info) && info is null));
         if (Place is null || !Places.Contains(Place)) Place = Places.FirstOrDefault(row => Place is not null && row.ChatId == Place.ChatId) ?? Places.FirstOrDefault();
     }
+
+    private void Fill(PlaceRow row, Archive archive, string title, Emblem emblem, Tally tally)
+    {
+        (row.Title, row.Emblem, row.Author) = (title, emblem, "");
+        row.Count = tally.Count == 0 ? "" : Words.Badge(tally.Count);
+        if (tally.Last is not { } last)
+        {
+            (row.Time, row.Picture) = ("", null);
+            row.Preview = archive.IsComplete ? "Пусто" : "Читаю каталог…";
+            return;
+        }
+        var item = ModelOf(archive, last);
+        row.Time = Words.Moment(item.Added, DateTime.Today);
+        row.Preview = item.Preview;
+        row.Picture = item.IsVisual ? item : null;
+    }
+
+    private void RefreshSections(int[] totals)
+    {
+        var hidden = engine.Options.Current.HiddenSections;
+        Sections.Become([.. SectionTab.Names.Where(name => name.Section == Section.All || !hidden.Contains(name.Section)).Select(name => Sections.FirstOrDefault(tab => tab.Section == name.Section) ?? new SectionTab(name.Section, name.Title))]);
+        foreach (var tab in Sections)
+        {
+            tab.Total = totals[(int)tab.Section];
+            tab.IsActive = tab.Section == Section;
+        }
+        badges = (-1, 0, 0, Section.All);
+        // Раздел, который сейчас открыт, убрали с полосы.
+        if (hidden.Contains(Section)) Section = Section.All;
+    }
+
+    private void RefreshTip()
+    {
+        Tip = NeedsKeySaved && !isKeyLater ? Tip.Key : NeedsInsurance ? Tip.Insurance : null;
+    }
+
+    [RelayCommand]
+    private void OpenTip()
+    {
+        if (Tip == Tip.Key) SaveKey();
+        else if (Tip == Tip.Insurance) OpenInsurance();
+    }
+
+    [RelayCommand]
+    private void HideTip()
+    {
+        if (Tip == Tip.Key) isKeyLater = true;
+        else if (Tip == Tip.Insurance) SkipInsurance();
+        RefreshTip();
+    }
+
+    /// <summary>Значок строки «Без категории»: решётка, как у общей темы в Telegram.</summary>
+    private static Emblem Loose { get; } = new(Glyphs.Plain) { Name = "Без категории", Sign = "#" };
 
     /// <summary>Логотип группы: тот же, что стоит у неё в Telegram.</summary>
     private Emblem EmblemOf(Archive archive)
@@ -240,13 +397,29 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         }
     }
 
-    /// <summary>Сколько ещё не отправлено в каждую группу.</summary>
+    /// <summary>Сколько ещё не отправлено в каждую группу, категорию и раздел.</summary>
     private void RefreshBadges()
     {
-        var now = (engine.Outbox.Version, Places.Count);
+        var now = (engine.Outbox.Version, engine.Catalog.Version, Places.Count, Section);
         if (now == badges) return;
         badges = now;
-        foreach (var row in Places.OfType<ArchiveRow>()) row.Badge = engine.Outbox.Items.Count(shipment => shipment.ChatId == row.ChatId) is > 0 and var waiting ? waiting.ToString() : "";
+        var places = new Dictionary<(long, string), int>();
+        var sections = new int[Enum.GetValues<Section>().Length];
+        foreach (var shipment in engine.Outbox.Items)
+        {
+            places[(shipment.ChatId, "*")] = places.GetValueOrDefault((shipment.ChatId, "*")) + 1;
+            if (engine.Catalog.Find(shipment.ChatId) is not { } archive || !archive.Items.TryGetValue(shipment.About, out var held)) continue;
+            var category = (shipment.ChatId, archive.CategoryOf(held.Card));
+            places[category] = places.GetValueOrDefault(category) + 1;
+            sections[(int)Section.All]++;
+            sections[(int)ItemModel.SectionOf(held.Card)]++;
+        }
+        foreach (var row in Places) row.Badge = places.GetValueOrDefault(KeyOf(row)) is > 0 and var waiting ? Words.Badge(waiting) : "";
+        foreach (var tab in Sections)
+        {
+            var waiting = sections[(int)tab.Section];
+            (tab.IsWaiting, tab.Badge) = (waiting > 0, waiting > 0 ? Words.Badge(waiting) : tab.Total > 0 ? Words.Badge(tab.Total) : "");
+        }
     }
 
     private void RefreshItems()
@@ -257,15 +430,20 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         var day = Words.ParseDay(Search, today, out var anyYear);
         var found = new List<ItemModel>();
         var alive = new HashSet<(long, string)>();
+        var here = new int[Enum.GetValues<Section>().Length];
         foreach (var archive in engine.Catalog.All)
         {
-            var here = words.Length > 0 || Place?.ChatId == archive.ChatId;
+            var isHere = words.Length > 0 || Place?.ChatId == archive.ChatId;
             foreach (var held in archive.Items.Values)
             {
                 alive.Add((archive.ChatId, held.Card.Id));
-                if (!here) continue;
+                if (!isHere) continue;
                 var category = archive.CategoryOf(held.Card);
                 if (words.Length == 0 && Place is CategoryRow row && row.Id != category) continue;
+                var kind = ItemModel.SectionOf(held.Card);
+                here[(int)kind]++;
+                // Поиск, как и в Telegram, раздела не замечает и ищет везде.
+                if (words.Length == 0 && Section != Section.All && Section != kind) continue;
                 var item = ModelOf(archive, held);
                 if (words.Length == 0 || (day is { } wanted ? item.IsFrom(wanted, anyYear) || item.Says(string.Join(' ', words)) : item.Has(words, today))) found.Add(item);
             }
@@ -274,7 +452,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         if (IsFeed)
         {
             shown = [.. found.OrderBy(item => item.Added).ThenBy(item => item.Id, StringComparer.Ordinal)];
-            Feed.Show(shown, item => EmblemOf(engine.Catalog.Find(item.ChatId)!, item.Card.Category), named: Place is ArchiveRow, today);
+            Feed.Show(shown, item => EmblemOf(engine.Catalog.Find(item.ChatId)!, item.Card.Category), GroupsPictures, today);
             Rows.Clear();
         }
         else
@@ -288,8 +466,10 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         var current = Place is null ? null : engine.Catalog.Find(Place.ChatId);
         Title = words.Length > 0 ? "Поиск" : Place?.Title ?? "";
         About = words.Length > 0 ? $"Найдено: {shown.Count}" : shown.Count == 0 ? current?.Title ?? "" : $"{Words.Items(shown.Count)}, {Words.Size(shown.Sum(item => item.Card.Size))}";
-        Empty = shown.Count > 0 ? "" : words.Length > 0 ? "Ничего не нашлось" : current is null ? "" : !current.IsComplete ? "Читаю каталог…" : "Здесь пока пусто.\nПеретащите сюда фото, видео или любые другие файлы" + (engine.Options.Current.Folders is null ? "." : ",\nили положите их в папку на компьютере.");
+        Empty = shown.Count > 0 ? "" : words.Length > 0 ? "Ничего не нашлось" : current is null ? "" : !current.IsComplete ? "Читаю каталог…" : Section != Section.All && here.Any(count => count > 0) ? "В этом разделе здесь пусто" : "Здесь пока пусто.\nНапишите сообщение или перетащите сюда фото, видео\nи любые другие файлы" + (engine.Options.Current.Folders is null ? "." : ",\nили положите их в папку на компьютере.");
         CanAttach = words.Length == 0 && Place is not null;
+        // Пока ищут, справа остаётся то, что было выбрано.
+        if (words.Length == 0) Info.Show(Place, current, Place is null ? null : engine.TryPlace(Place.ChatId, out var info) ? info : null, here, About, Section);
     }
 
     private ItemModel ModelOf(Archive archive, Held<ItemCard> held)
@@ -396,6 +576,9 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         emblems.Clear();
         Rows.Clear();
         Places.Clear();
+        Info.Clear();
+        drafts.Clear();
+        Typed = "";
         items.Clear();
         leaving.Clear();
         shown = [];
@@ -405,12 +588,18 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     // Слева
 
     [RelayCommand]
-    private void ToggleExpanded(ArchiveRow row)
+    private void OpenSection(Section to)
     {
-        if (!collapsed.Remove(row.ChatId)) collapsed.Add(row.ChatId);
-        seen = default;
-        Refresh();
+        Section = to;
+        IsDrawerOpen = false;
     }
+
+    /// <summary>Строка в сведениях справа: показать только фото или только видео, а повторным нажатием снова всё.</summary>
+    [RelayCommand]
+    private void FilterBy(Section to) => Section = Section == to ? Section.All : to;
+
+    [RelayCommand]
+    private void ToggleInfo() => ShowsInfo = !ShowsInfo;
 
     [RelayCommand]
     private void AddGroup()
@@ -434,7 +623,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         ask(new CategoryModel("Новая категория", "Создать", null, null, [.. archive.LiveCategories.Select(known => known.Name)], look =>
         {
             var id = engine.AddCategory(chatId, look.Name, look.Icon, look.Picture);
-            collapsed.Remove(chatId);
+            Section = Section.All;
             Refresh();
             Place = Places.OfType<CategoryRow>().FirstOrDefault(known => known.ChatId == chatId && known.Id == id) ?? Place;
             return Task.CompletedTask;
@@ -443,25 +632,31 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
 
     /// <summary>Название и значок категории.</summary>
     [RelayCommand]
-    private void ChangeCategory(CategoryRow row)
+    private void ChangeCategory(PlaceRow? place)
     {
-        if (engine.Catalog.Find(row.ChatId) is not { } archive || !archive.Categories.TryGetValue(row.Id, out var held)) return;
+        if (place is not CategoryRow row || engine.Catalog.Find(row.ChatId) is not { } archive || !archive.Categories.TryGetValue(row.Id, out var held)) return;
         ask(new CategoryModel("Категория", "Сохранить", held.Card, row.Emblem, [.. archive.LiveCategories.Select(known => known.Name)],
             look => engine.ChangeCategory(row.ChatId, row.Id, card => card with { Name = look.Name, Icon = look.Icon }, look.Picture)));
     }
 
     [RelayCommand]
-    private void RemoveCategory(CategoryRow row) => ask(new QuestionModel($"Убрать категорию «{row.Title}»?",
+    private void RemoveCategory(PlaceRow? place)
+    {
+        if (place is CategoryRow { IsReal: true } row) ask(new QuestionModel($"Убрать категорию «{row.Title}»?",
         "Сами материалы останутся в архиве, просто без категории.", "Убрать", () => engine.ChangeCategory(row.ChatId, row.Id, card => card with { Gone = true })));
+    }
 
     [RelayCommand]
-    private void RemoveGroup(ArchiveRow row) => ask(new QuestionModel($"Убрать «{row.Title}» из программы?",
+    private void RemoveGroup(PlaceRow? place)
+    {
+        if (place is ArchiveRow row) ask(new QuestionModel($"Убрать «{row.Title}» из программы?",
         "В Telegram ничего не удалится. Когда добавите эту группу снова, каталог восстановится сам.", "Убрать", () =>
         {
             if (engine.Outbox.Items.Any(shipment => shipment.ChatId == row.ChatId)) throw new TdError(400, "В эту группу ещё не всё отправлено. Дождитесь конца отправки");
             engine.Catalog.Remove(row.ChatId);
             return Task.CompletedTask;
         }));
+    }
 
     // Наверху справа
 
@@ -517,6 +712,32 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
 
     // Материалы
 
+    /// <summary>Длиннее Telegram одно сообщение не показывает.</summary>
+    private const int LongestNote = 4096;
+
+    /// <summary>Отправляет то, что набрано внизу. Длинный текст уходит несколькими сообщениями, как в Telegram.</summary>
+    [RelayCommand]
+    private void Send()
+    {
+        if (Place is not { } target || !HasTyped) return;
+        try
+        {
+            foreach (var part in Typed.Trim().ReplaceLineEndings("\n").Chunk(LongestNote)) engine.Write(target.ChatId, (target as CategoryRow)?.Id ?? "", new string(part));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            ask(new NoteModel("Сообщение не отправлено", Messages.Of(e)));
+            return;
+        }
+        Typed = "";
+        Section = Section.All;
+        Refresh();
+        Sent?.Invoke();
+    }
+
+    /// <summary>Сообщение ушло: лента должна показать его, даже если её прокрутили вверх.</summary>
+    public event Action? Sent;
+
     [RelayCommand]
     private void Attach()
     {
@@ -549,6 +770,8 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     private void OpenItem(ItemModel item)
     {
         if (IsPicking) TogglePicked(item);
+        // Нажатие на сообщение, как и в Telegram, ничего не открывает. А в списке и галерее его иначе не прочитать.
+        else if (item.IsNote && IsFeed) return;
         else if (!item.IsMedia) Edit(item);
         else if (item.Card.Type == ItemType.Audio) Listen(item);
         else
@@ -649,6 +872,27 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     [RelayCommand]
     private void DeleteOne(ItemModel item) => Delete([item]);
 
+    /// <summary>Круглая кнопка со стрелкой рядом с сообщением: в Telegram там «Переслать», а здесь обычная копия файла или текст.</summary>
+    [RelayCommand]
+    private void Share(MessageRow row)
+    {
+        if (row is TextRow note) Copy(note.Item);
+        else Save(row.Items);
+    }
+
+    public void Copy(ItemModel item)
+    {
+        try
+        {
+            Clipboard.SetText(item.Comment);
+            tell("Текст скопирован.", null);
+        }
+        catch (COMException)
+        {
+            tell("Не получилось скопировать: буфером обмена занята другая программа. Попробуйте ещё раз.", null);
+        }
+    }
+
     private void Move(IReadOnlyList<ItemModel> chosen)
     {
         if (chosen.Count == 0) return;
@@ -706,7 +950,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     public void Delete(IReadOnlyList<ItemModel> chosen)
     {
         if (chosen.Count == 0) return;
-        ask(new QuestionModel(chosen.Count == 1 ? $"Удалить «{chosen[0].Name}» из Telegram?" : $"Удалить {Words.Items(chosen.Count)} из Telegram?",
+        ask(new QuestionModel(chosen.Count == 1 && chosen[0].IsNote ? "Удалить сообщение из Telegram?" : chosen.Count == 1 ? $"Удалить «{chosen[0].Name}» из Telegram?" : $"Удалить {Words.Items(chosen.Count)} из Telegram?",
             "Зашифрованные файлы исчезнут из группы и со всех ваших устройств. Вернуть их будет нельзя." + (chosen.Any(item => engine.Folders.Holds(item.Id)) ? " Исходный файл из папки на компьютере уйдёт в Корзину." : ""), "Удалить", async () =>
             {
                 foreach (var item in chosen) await engine.Erase(item.ChatId, item.Card);
@@ -723,7 +967,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     private void OpenSettings()
     {
         IsDrawerOpen = false;
-        ask(new OptionsModel(engine, themes, ask));
+        ask(new OptionsModel(engine, themes, ask, chatId => EmblemOf(engine.Catalog.Find(chatId)!)));
     }
 
     [RelayCommand]
@@ -785,6 +1029,20 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
                 await engine.Rescue(chatId);
                 Refresh();
             }));
+    }
+
+    /// <summary>Открывает группу в обычном Telegram.</summary>
+    [RelayCommand]
+    private static void OpenTelegram(PlaceRow? row)
+    {
+        if (row is not null) Links.Telegram(row.ChatId);
+    }
+
+    [RelayCommand]
+    private void ShowAbout()
+    {
+        IsDrawerOpen = false;
+        ask(NoteModel.About());
     }
 
     [RelayCommand]

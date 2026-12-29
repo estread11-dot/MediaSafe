@@ -30,6 +30,11 @@ public abstract record Card
 /// <summary>Материал: фото, видео, звук или другой файл.</summary>
 public sealed record ItemCard : Card
 {
+    /// <summary>Так помечено текстовое сообщение. Сам текст лежит и внутри, и в комментарии.</summary>
+    public const string NoteMime = "text/x-mediasafe-note", NoteName = "Сообщение.txt";
+
+    [JsonIgnore] public bool IsNote => Mime == NoteMime;
+
     public string Kind { get; set; } = "item";
     public required string Name { get; set; }
     public ItemType Type { get; set; } = ItemType.File;

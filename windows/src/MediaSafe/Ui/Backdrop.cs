@@ -42,7 +42,7 @@ public sealed class Backdrop : FrameworkElement
     {
         get
         {
-            var scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            var scale = Sharpness.Of(this);
             var (width, height) = ((int)Math.Round(ActualWidth * scale), (int)Math.Round(ActualHeight * scale));
             return Paper is { } view && width > 0 && height > 0 ? new Order(view, width, height, scale) : null;
         }

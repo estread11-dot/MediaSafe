@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -18,6 +20,7 @@ public partial class MainWindow
     private readonly bool hideSecrets;
     private readonly DispatcherTimer waking;
     private WindowState before;
+    private double zoom;
     private bool isFull;
 
     /// <param name="model">Содержимое окна.</param>
@@ -29,14 +32,20 @@ public partial class MainWindow
         (this.model, this.themes, this.options, this.hideSecrets) = (model, themes, options, hideSecrets);
         DataContext = model;
         InitializeComponent();
+        SetZoom();
         model.PropertyChanged += OnModelChanged;
+        model.Attention += OnAttention;
         SourceInitialized += (_, _) =>
         {
             PaintTitleBar();
             GuardSecrets();
         };
         themes.Changed += () => Dispatcher.BeginInvoke(DispatcherPriority.Background, PaintTitleBar);
-        options.Changed += _ => Dispatcher.BeginInvoke(GuardSecrets);
+        options.Changed += _ => Dispatcher.BeginInvoke(() =>
+        {
+            GuardSecrets();
+            SetZoom();
+        });
         // Длинные окошки прокручиваются внутри себя, а заголовок и кнопки остаются на виду.
         SizeChanged += (_, _) => Resources["BoxHeight"] = Math.Clamp(((FrameworkElement)Content).ActualHeight - 40, 240, 700);
         IsVisibleChanged += (_, _) => Watch();
@@ -46,6 +55,7 @@ public partial class MainWindow
             model.Touch();
             e.Handled = OnKey(e.Key == Key.System ? e.SystemKey : e.Key);
         };
+        PreviewTextInput += (_, e) => e.Handled = model is { Dialog: null, Shell: { Viewer: null } } && Keyboard.FocusedElement is not (TextBoxBase or PasswordBox) && Find<ShellView>(Screen)?.Type(e.Text) == true;
         PreviewMouseMove += (_, _) => model.Touch();
         PreviewMouseDown += (_, _) => model.Touch();
         PreviewMouseWheel += (_, _) => model.Touch();
@@ -59,7 +69,7 @@ public partial class MainWindow
         {
             if (key != Key.Escape) return false;
             // Начатое дело надо дождаться. Сохранение копии закрытием окошка прерывается само.
-            if (!dialog.IsBusy) dialog.Close();
+            if (!dialog.IsBusy && !dialog.StepBack()) dialog.Close();
             return true;
         }
         if (model.Shell is not { } shell) return false;
@@ -180,14 +190,55 @@ public partial class MainWindow
         if (e.OriginalSource == Veil && model.Dialog is { IsBusy: false } dialog and (NoteModel or QuestionModel or OptionsModel or PrivacyModel or MoveModel or CalendarModel or PaperGalleryModel or InsuranceModel or FoldersModel)) dialog.Close();
     }
 
-    /// <summary>Делает заголовок окна того же цвета, что и всё остальное. Работает в Windows 11.</summary>
+    /// <summary>
+    /// Масштаб из настроек, как «Масштаб» в Telegram Desktop. Увеличивается всё окно целиком, а меню и подсказки берут
+    /// тот же масштаб сами.
+    /// </summary>
+    private void SetZoom()
+    {
+        var next = Math.Clamp(options.Current.Scale is > 0 and var percent ? percent : OptionsModel.Usual, OptionsModel.Smallest, OptionsModel.Largest) / 100.0;
+        if (next == zoom) return;
+        zoom = next;
+        var transform = new ScaleTransform(zoom, zoom);
+        transform.Freeze();
+        Whole.LayoutTransform = transform;
+        Zoom.Now.Transform = transform;
+        // Буквы, подогнанные под точки экрана, при увеличении расплываются.
+        TextOptions.SetTextFormattingMode(this, zoom == 1 ? TextFormattingMode.Display : TextFormattingMode.Ideal);
+        (MinWidth, MinHeight) = (Math.Min(800 * zoom, SystemParameters.WorkArea.Width), Math.Min(540 * zoom, SystemParameters.WorkArea.Height));
+    }
+
+    /// <summary>Пока окно не на виду, о новостях говорит значок на панели задач: он мигает, пока окно не откроют.</summary>
+    private void OnAttention(bool aloud)
+    {
+        const uint tray = 2, untilForeground = 12;
+        if (IsActive) return;
+        var flash = new Flash { Size = Marshal.SizeOf<Flash>(), Window = new WindowInteropHelper(this).Handle, What = tray | untilForeground, Count = 3 };
+        FlashWindowEx(flash);
+        if (aloud) System.Media.SystemSounds.Asterisk.Play();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Flash
+    {
+        public int Size;
+        public nint Window;
+        public uint What, Count, Pause;
+    }
+
+    /// <summary>
+    /// Делает заголовок окна того же цвета, что и всё остальное, а название в нём прячет: в Telegram Desktop его тоже нет.
+    /// На панели задач оно остаётся. Работает в Windows 11.
+    /// </summary>
     private void PaintTitleBar()
     {
-        const int darkMode = 20, captionColor = 35, textColor = 36;
+        const int darkMode = 20, captionColor = 35, textColor = 36, frame = 1;
+        const uint noCaption = 1, noIcon = 2;
         var handle = new WindowInteropHelper(this).Handle;
         if (handle == 0) return;
         DwmSetWindowAttribute(handle, darkMode, themes.IsDark ? 1 : 0, sizeof(int));
-        DwmSetWindowAttribute(handle, captionColor, ColorOf("Back"), sizeof(int));
+        DwmSetWindowAttribute(handle, captionColor, ColorOf("Panel"), sizeof(int));
+        SetWindowThemeAttribute(handle, frame, new FrameLook { Flags = noCaption | noIcon, Mask = noCaption | noIcon }, Marshal.SizeOf<FrameLook>());
         DwmSetWindowAttribute(handle, textColor, ColorOf("Ink"), sizeof(int));
 
         // Windows ждёт цвет задом наперёд: синий, зелёный, красный.
@@ -208,6 +259,19 @@ public partial class MainWindow
         const uint display = 2, system = 1;
         if (model.Shell?.Viewer?.Player is { KeepsAwake: true }) SetThreadExecutionState(display | system);
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FrameLook
+    {
+        public uint Flags, Mask;
+    }
+
+    [LibraryImport("uxtheme")]
+    private static partial int SetWindowThemeAttribute(nint window, int attribute, in FrameLook look, int size);
+
+    [LibraryImport("user32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FlashWindowEx(in Flash flash);
 
     [LibraryImport("dwmapi")]
     private static partial int DwmSetWindowAttribute(nint window, int attribute, in int value, int size);

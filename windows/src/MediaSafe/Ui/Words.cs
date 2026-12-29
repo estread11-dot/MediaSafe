@@ -23,6 +23,10 @@ public static class Words
     public static string Count(long number, string one, string few, string many) => $"{number.ToString("N0", Russian)} {Form(number, one, few, many)}";
     public static string Files(long number) => Count(number, "файл", "файла", "файлов");
     public static string Items(long number) => Count(number, "материал", "материала", "материалов");
+    public static string Photos(long number) => Count(number, "фотография", "фотографии", "фотографий");
+    public static string Videos(long number) => Count(number, "видео", "видео", "видео");
+    public static string Songs(long number) => Count(number, "аудиофайл", "аудиофайла", "аудиофайлов");
+    public static string Notes(long number) => Count(number, "сообщение", "сообщения", "сообщений");
     public static string Members(long number) => Count(number, "участник", "участника", "участников");
 
     public static string Size(long bytes)
@@ -66,6 +70,17 @@ public static class Words
         if (day == today.AddDays(-1)) return $"вчера, {time}";
         return moment.ToLocalTime().ToString(day.Year == today.Year ? "d MMMM, HH:mm" : "d MMMM yyyy, HH:mm", Russian);
     }
+
+    /// <summary>Когда было последнее сообщение, коротко, как в списке чатов: сегодня время, на этой неделе день недели, раньше дата.</summary>
+    public static string Moment(DateTime moment, DateTime today) => (today - moment.Date).Days switch
+    {
+        <= 0 => moment.ToString("HH:mm", Russian),
+        < 7 => Russian.DateTimeFormat.GetAbbreviatedDayName(moment.DayOfWeek),
+        _ => moment.ToString("dd.MM.yy", Russian),
+    };
+
+    /// <summary>Число для кружка: «37», «1,2K».</summary>
+    public static string Badge(long number) => number < 1000 ? number.ToString(Russian) : number < 100_000 ? (Math.Floor(number / 100.0) / 10).ToString("0.#", Russian) + "K" : number / 1000 + "K";
 
     /// <summary>Дата в ленте: «26 декабря», а для прошлых лет ещё и год.</summary>
     public static string Day(DateTime day, DateTime today) => day.ToString(day.Year == today.Year ? "d MMMM" : "d MMMM yyyy", Russian);

@@ -41,6 +41,18 @@
     <SolidColorBrush x:Key="FeedThumb" Color="#B3FFFFFF" />
     <SolidColorBrush x:Key="FeedThumbOver" Color="#E6FFFFFF" />
     <SolidColorBrush x:Key="FeedThumbWay" Color="#59000000" />
+    <!-- Полоса разделов слева и панель сведений справа -->
+    <SolidColorBrush x:Key="Panel" Color="#181A1C" />
+    <SolidColorBrush x:Key="MenuIcon" Color="#C3C9CD" />
+    <SolidColorBrush x:Key="BadgeMuted" Color="#545B60" />
+    <SolidColorBrush x:Key="BubbleTime" Color="#8A9399" />
+    <SolidColorBrush x:Key="Rail" Color="#141618" />
+    <SolidColorBrush x:Key="RailOver" Color="#1C1F21" />
+    <SolidColorBrush x:Key="RailActive" Color="#2A2E31" />
+    <SolidColorBrush x:Key="RailInk" Color="#7C868D" />
+    <SolidColorBrush x:Key="RailInkActive" Color="#6ABBEF" />
+    <SolidColorBrush x:Key="RailBadge" Color="#4C9FD4" />
+    <SolidColorBrush x:Key="RailMuted" Color="#545B60" />
     <SolidColorBrush x:Key="DropBack" Color="#F2282B2E" />
     <SolidColorBrush x:Key="TipLine" Color="#40454A" />
     <SolidColorBrush x:Key="BarDone" Color="#3D9FDB" />

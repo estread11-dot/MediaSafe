@@ -41,7 +41,7 @@ public sealed class VideoPicture : FrameworkElement
     {
         Interlocked.Exchange(ref waiting, 0);
         if (Player is not { Width: > 0, Height: > 0 } player || !IsVisible) return;
-        var scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var scale = Sharpness.Of(this);
         var place = Place(player);
         var (width, height) = ((int)Math.Round(Math.Min(place.Width * scale, player.Width)), (int)Math.Round(Math.Min(place.Height * scale, player.Height)));
         if (width < 2 || height < 2) return;
