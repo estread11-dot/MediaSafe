@@ -785,7 +785,16 @@
                 </Button>
             </Border>
 
-            <Grid x:Name="Feed" Background="Transparent" AllowDrop="True" DragEnter="OnDragEnter" DragOver="OnDragOver" DragLeave="OnDragLeave" Drop="OnDrop" SizeChanged="OnFeedSize">
+            <Grid x:Name="Feed" Background="Transparent" AllowDrop="True" DragEnter="OnDragEnter" DragOver="OnDragOver" DragLeave="OnDragLeave" Drop="OnDrop" SizeChanged="OnFeedSize" PreviewMouseWheel="OnWheel">
+                <Grid.Resources>
+                    <!-- На узорных обоях обычный ползунок теряется: здесь он толще, заметнее и с дорожкой. -->
+                    <Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}">
+                        <Setter Property="Width" Value="14" />
+                        <Setter Property="Foreground" Value="{DynamicResource FeedThumb}" />
+                        <Setter Property="BorderBrush" Value="{DynamicResource FeedThumbOver}" />
+                        <Setter Property="Background" Value="{DynamicResource FeedThumbWay}" />
+                    </Style>
+                </Grid.Resources>
                 <ui:Backdrop Paper="{Binding Paper}" TintsNotes="True" />
                 <ListBox x:Name="Messages" Style="{StaticResource PlainList}" ItemsSource="{Binding Feed.Rows}" Focusable="False" VirtualizingPanel.CacheLength="1,1" Visibility="{Binding IsFeed, Converter={StaticResource Visible}}">
                     <ListBox.ItemsPanel>
@@ -813,7 +822,8 @@
                 <!-- Вниз, к новому -->
                 <Button x:Name="Down" Width="44" Height="44" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,18,16" Visibility="Collapsed" Style="{StaticResource IconButton}" ui:Look.Glyph="&#xE70D;" ui:Look.GlyphSize="15" ui:Look.Radius="22"
                         Background="{DynamicResource Back}" Click="OnDown" Focusable="False" AutomationProperties.Name="К новым" ToolTip="К новым" />
-                <ItemsControl x:Name="Items" ItemsSource="{Binding Rows}" Focusable="False" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1">
+                <!-- Пока показана лента, галереи быть не должно: даже пустая, она лежала бы сверху и забирала себе мышь. -->
+                <ItemsControl x:Name="Items" ItemsSource="{Binding Rows}" Focusable="False" Visibility="{Binding IsFeed, Converter={StaticResource Hidden}}" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1">
                     <ItemsControl.Template>
                         <ControlTemplate TargetType="ItemsControl">
                             <ScrollViewer x:Name="Scroll" CanContentScroll="True" Padding="0,2,0,10">

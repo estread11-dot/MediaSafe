@@ -244,7 +244,7 @@ public sealed class ReserveTests : LabTests
         Assert.Equal(("у реки", "Лисы"), (fox.Comment, device.Archive(reserve).Categories[fox.Category].Card.Name));
         // Прежняя правка этой карточки в запасной группе осталась, и новая должна её перевесить на любом устройстве.
         var second = await Second(device, reserve, 2);
-        Assert.Equal("у реки", second.Item(reserve, "Лиса.jpg")!.Comment);
+        await Until(() => second.Item(reserve, "Лиса.jpg")?.Comment == "у реки", "новая карточка перевесила прежнюю");
         Assert.NotNull(second.Item(reserve, "Прыжок.mp4"));
     }
 

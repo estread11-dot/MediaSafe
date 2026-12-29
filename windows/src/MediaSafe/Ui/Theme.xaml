@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime"
                     xmlns:ui="clr-namespace:MediaSafe.Ui">
 
     <!-- Компоновка и размеры привычны по Telegram Desktop. Цвета лежат в палитрах: Light.xaml и Dark.xaml. -->
@@ -479,15 +480,22 @@
         </Setter>
     </Style>
 
-    <!-- Тонкая прокрутка -->
+    <!-- Прокрутка. Foreground красит ползунок, BorderBrush тоже его, но под мышью, а Background дорожку под ним. -->
     <Style x:Key="ScrollThumb" TargetType="Thumb">
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Thumb">
-                    <Border x:Name="Shape" CornerRadius="2" Background="{DynamicResource Thumb}" Margin="3,0" />
+                    <!-- Прозрачный край вокруг ползунка тоже ловит мышь: попасть в него легче. -->
+                    <Border Background="Transparent">
+                        <Border x:Name="Shape" CornerRadius="4" Background="{TemplateBinding Foreground}" Margin="3,0" />
+                    </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Shape" Property="Background" Value="{DynamicResource ThumbOver}" />
+                            <Setter TargetName="Shape" Property="Background" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}" />
+                            <Setter TargetName="Shape" Property="Margin" Value="2,0" />
+                        </Trigger>
+                        <Trigger Property="IsDragging" Value="True">
+                            <Setter TargetName="Shape" Property="Background" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}" />
                             <Setter TargetName="Shape" Property="Margin" Value="2,0" />
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -496,22 +504,32 @@
         </Setter>
     </Style>
     <Style TargetType="ScrollBar">
-        <Setter Property="Width" Value="10" />
-        <Setter Property="MinWidth" Value="10" />
+        <Setter Property="Width" Value="12" />
+        <Setter Property="MinWidth" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource Thumb}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource ThumbOver}" />
+        <Setter Property="Background" Value="Transparent" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ScrollBar">
-                    <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
-                        <Track.DecreaseRepeatButton>
-                            <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" />
-                        </Track.DecreaseRepeatButton>
-                        <Track.Thumb>
-                            <Thumb Style="{StaticResource ScrollThumb}" MinHeight="36" />
-                        </Track.Thumb>
-                        <Track.IncreaseRepeatButton>
-                            <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" />
-                        </Track.IncreaseRepeatButton>
-                    </Track>
+                    <Grid>
+                        <Border CornerRadius="4" Background="{TemplateBinding Background}" Margin="3" />
+                        <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False" Margin="0,3">
+                            <Track.Resources>
+                                <!-- Отсюда Track берёт наименьшую длину ползунка: она равна половине этого числа. -->
+                                <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">96</sys:Double>
+                            </Track.Resources>
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" />
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Style="{StaticResource ScrollThumb}" Foreground="{TemplateBinding Foreground}" BorderBrush="{TemplateBinding BorderBrush}" />
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" />
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

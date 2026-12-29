@@ -36,8 +36,11 @@
     <SolidColorBrush x:Key="Service" Color="#80416E8C" />
     <SolidColorBrush x:Key="ServiceOver" Color="#99365F7B" />
     <SolidColorBrush x:Key="ServicePressed" Color="#B3365F7B" />
-    <SolidColorBrush x:Key="Thumb" Color="#5C5F7485" />
-    <SolidColorBrush x:Key="ThumbOver" Color="#995F7485" />
+    <SolidColorBrush x:Key="Thumb" Color="#995A7082" />
+    <SolidColorBrush x:Key="ThumbOver" Color="#D95A7082" />
+    <SolidColorBrush x:Key="FeedThumb" Color="#E63E5468" />
+    <SolidColorBrush x:Key="FeedThumbOver" Color="#FF2F4254" />
+    <SolidColorBrush x:Key="FeedThumbWay" Color="#73FFFFFF" />
     <SolidColorBrush x:Key="DropBack" Color="#F2FFFFFF" />
     <SolidColorBrush x:Key="TipLine" Color="#CBD5DC" />
     <SolidColorBrush x:Key="BarDone" Color="#40A7E3" />

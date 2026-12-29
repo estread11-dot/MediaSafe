@@ -86,9 +86,22 @@ public partial class ShellView
             if (change.VerticalChange != 0) ShowDay();
             LookSoon();
         };
-        // Колесо крутят вверх, значит, стоять внизу больше не надо.
-        Messages.PreviewMouseWheel += (_, wheel) => isAtBottom &= wheel.Delta < 0;
+        // Ползунок тянут сами: стоять ли ленте внизу, решает место, где его оставили.
+        Messages.AddHandler(ScrollBar.ScrollEvent, new ScrollEventHandler((_, moved) => isAtBottom = moved.NewValue >= ((ScrollBar)moved.OriginalSource).Maximum - 4));
         ToBottom();
+    }
+
+    /// <summary>Сообщения высокие, поэтому колесо листает их крупнее, чем обычный список: щелчок сдвигает на 120 точек, а не на 48.</summary>
+    private void OnWheel(object sender, MouseWheelEventArgs e)
+    {
+        if ((Model.IsFeed ? scroll : Items.Template.FindName("Scroll", Items) as ScrollViewer) is not { } place) return;
+        // Колесо крутят вверх, значит, стоять внизу больше не надо.
+        isAtBottom &= e.Delta < 0;
+        var click = SystemParameters.WheelScrollLines is >= 0 and var lines ? lines * 40 : place.ViewportHeight;
+        place.ScrollToVerticalOffset(place.VerticalOffset - click * e.Delta / Mouse.MouseWheelDeltaForOneLine);
+        // Быстрое колесо щёлкает по нескольку раз за кадр. Без этого следующий щелчок считал бы от старого места и пропадал.
+        place.UpdateLayout();
+        e.Handled = true;
     }
 
     private void OnFeedChanged()
