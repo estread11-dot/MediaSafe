@@ -7,7 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import com.mediasafe.app.crypto.SealedReader
+import com.mediasafe.app.crypto.Reader
 
 /**
  * Отдаёт плееру расшифрованные байты прямо из памяти. Плеер просит их с любого места, а читатель проверяет
@@ -17,8 +17,8 @@ import com.mediasafe.app.crypto.SealedReader
  * @param isOwn читатель нужен только здесь, и закрыть его надо самим.
  */
 @OptIn(UnstableApi::class)
-class SealedData private constructor(private val take: () -> SealedReader, private val isOwn: Boolean) : BaseDataSource(false) {
-    private var current: SealedReader? = null
+class SealedData private constructor(private val take: () -> Reader, private val isOwn: Boolean) : BaseDataSource(false) {
+    private var current: Reader? = null
     private var at = 0L
     private var left = 0L
     private var opened = false
@@ -55,12 +55,12 @@ class SealedData private constructor(private val take: () -> SealedReader, priva
     }
 
     /** Один читатель на всю жизнь плеера: так смотрят видео. */
-    class Shared(private val reader: SealedReader) : DataSource.Factory {
+    class Shared(private val reader: Reader) : DataSource.Factory {
         override fun createDataSource() = SealedData({ reader }, isOwn = false)
     }
 
     /** Читатель открывается, когда дойдёт очередь, и тут же закрывается: так играет список песен. */
-    class Own(private val open: () -> SealedReader) : DataSource.Factory {
+    class Own(private val open: () -> Reader) : DataSource.Factory {
         override fun createDataSource() = SealedData(open, isOwn = true)
     }
 }

@@ -11,10 +11,8 @@ import java.io.IOException
 
 enum class Theme { LIGHT, DARK, SYSTEM }
 
-enum class SortBy { DATE, NAME, TYPE, SIZE }
-
-/** Как показывать материалы: лентой, как в чате Telegram, плитками или строками. */
-enum class ShelfView { FEED, TILES, LIST }
+/** Порядок в сведениях: в самой ленте он всегда один, как добавляли. */
+enum class SortBy { DATE, NAME, SIZE }
 
 /** Раздел: всё подряд или материалы одного вида. Те же, что на синей полосе у программы для компьютера. */
 enum class Section { ALL, PHOTOS, VIDEOS, MUSIC, FILES, NOTES }
@@ -53,7 +51,6 @@ data class Options(
     /** Через сколько минут после ухода из приложения запирать архив. Ноль — сразу. */
     val lockAfterMinutes: Int = 1,
 
-    val view: ShelfView = ShelfView.FEED,
     val sort: SortBy = SortBy.DATE,
     val sortBackwards: Boolean = false,
 
@@ -79,6 +76,16 @@ data class Options(
 
     /** Вместо картинок видео стоят заглушки: посторонний не увидит, что в них. */
     val hideVideos: Boolean = false,
+
+    /** Следующее видео скачивается заранее, пока смотрят это. По мобильной сети — только с отдельного разрешения. */
+    val nextAhead: Boolean = true,
+    val nextAheadMobile: Boolean = false,
+
+    /** О том, что открытые видео лежат без шифрования, уже сказано. */
+    val trustExplained: Boolean = false,
+
+    /** Самому узнавать, нет ли новой версии. Ставится она только по нажатию. */
+    val checkUpdates: Boolean = true,
 
     /** Пользователь подтвердил, что сохранил ключ восстановления в надёжном месте. */
     val keySaved: Boolean = false,

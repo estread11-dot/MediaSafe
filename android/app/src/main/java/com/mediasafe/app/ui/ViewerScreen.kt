@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -88,23 +89,26 @@ import com.mediasafe.app.crypto.SourceException
 import com.mediasafe.app.media.Movie
 import com.mediasafe.app.media.Photos
 import com.mediasafe.app.storage.Repeat
-import com.mediasafe.app.storage.ShelfView
 import com.mediasafe.app.telegram.TdError
 import com.mediasafe.app.vault.ItemType
+import java.io.IOException
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
-import kotlin.math.abs
 
 /** Есть ли что-нибудь до этого материала и после него. */
 private class Around(val before: Boolean, val after: Boolean)
 
 /** То, чем просмотр управляет, пока на экране видео или снимок. */
-private class Stage(val isZoomed: (Boolean) -> Unit, val turnControls: () -> Unit, val close: () -> Unit, val go: (Int) -> Unit, val nextVideo: () -> Unit)
+private class Stage(val isZoomed: (Boolean) -> Unit, val turnControls: () -> Unit, val close: () -> Unit, val go: (Int) -> Unit, val nextVideo: () -> Unit) {
+    /** Видео на экране ждёт данных из сети. */
+    @Volatile
+    var isHungry = false
+}
 
 /**
  * Просмотр поверх всего. Расшифрованное живёт только в памяти: снимок целиком, а видео кусками, по мере того
@@ -118,7 +122,6 @@ fun ViewerScreen(model: AppModel, viewing: Viewing) {
     var controls by remember { mutableStateOf(true) }
     // Название и комментарий можно поправить прямо отсюда.
     val archives by model.engine.catalog.state.collectAsStateWithLifecycle()
-    val options by model.engine.options.state.collectAsStateWithLifecycle()
     fun fresh(tile: Tile) = archives?.firstOrNull { it.chatId == tile.chatId }?.items?.get(tile.item.id)?.let { tile.copy(held = it) } ?: tile
     val tile = fresh(viewing.tiles[pager.settledPage.coerceIn(viewing.tiles.indices)])
     var zoomed by remember { mutableStateOf(false) }
@@ -135,6 +138,17 @@ fun ViewerScreen(model: AppModel, viewing: Viewing) {
                 (1..total).map { (pager.settledPage + it) % total }.firstOrNull { viewing.tiles[it].item.type == ItemType.VIDEO }?.let { scope.launch { pager.scrollToPage(it) } }
             },
         )
+    }
+
+    // Готовится то, что откроют следом, с той стороны, куда листают.
+    var last by remember { mutableIntStateOf(pager.settledPage) }
+    var way by remember { mutableIntStateOf(1) }
+    LaunchedEffect(pager.settledPage) {
+        val page = pager.settledPage
+        if (page != last) way = if (page > last) 1 else -1
+        last = page
+        val beside = viewing.tiles.getOrNull(page + way) ?: viewing.tiles.getOrNull(page - way)
+        model.lookAhead(viewing.tiles.getOrNull(page) ?: return@LaunchedEffect, beside) { stage.isHungry }
     }
 
     // Видео здесь со звуком, поэтому музыка на это время замолкает.
@@ -165,7 +179,7 @@ fun ViewerScreen(model: AppModel, viewing: Viewing) {
                     Text(tile.item.name, color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text((if (viewing.tiles.size > 1) "${pager.settledPage + 1}/${viewing.tiles.size} · " else "") + Words.moment(tile.item.created), color = Color(0xB3FFFFFF), fontSize = 13.sp, maxLines = 1)
                 }
-                if (model.search != null || options.view != ShelfView.FEED) IconAction(R.drawable.ic_feed, "Показать в ленте", Color.White) { model.showInFeed(tile) }
+                if (model.search != null || model.screens.last() is Screen.Info) IconAction(R.drawable.ic_feed, "Показать в ленте", Color.White) { model.showInFeed(tile) }
                 IconAction(R.drawable.ic_edit, "Сведения и правка", Color.White) { model.ask(Dialog.Edit(tile)) }
                 IconAction(R.drawable.ic_save, "Сохранить обычную копию", Color.White) {
                     model.app.goingAway()
@@ -306,7 +320,7 @@ private fun MoviePage(model: AppModel, tile: Tile, current: Boolean, controls: B
     LifecycleStartEffect(tile.key, current) {
         if (current) try {
             // Кто вернулся в приложение, сам решит, когда продолжить.
-            now = Movie(context, model.engine.originals.open(tile.chatId, tile.item), from, muted = false, play = !returned)
+            now = Movie(context, model.engine.play(tile.chatId, tile.item), from, muted = false, play = !returned)
         } catch (e: IOException) {
             trouble = Messages.of(e)
         }
@@ -330,6 +344,8 @@ private fun MoviePage(model: AppModel, tile: Tile, current: Boolean, controls: B
         }
     }
     SideEffect {
+        // Пока видео само ждёт данных, запас на будущее уступает ему дорогу.
+        if (current) stage.isHungry = movie?.isWaiting == true && movie.trouble == null
         movie?.isLooping = options.videoRepeat == Repeat.ONE
         movie?.finished = { if (options.videoRepeat == Repeat.ALL) stage.nextVideo() }
     }

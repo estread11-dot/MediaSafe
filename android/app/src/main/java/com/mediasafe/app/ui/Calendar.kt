@@ -44,6 +44,9 @@ sealed interface Leap {
     data class ToItem(val key: String) : Leap
 }
 
+/** Место в ленте: какое сообщение было самым нижним и насколько оно уехало под край. */
+class Anchor(val place: Any, val key: String, val offset: Int)
+
 /** Ответ на набранный день: сам этот день или почему его нет и какие есть рядом. */
 sealed interface DaySearch {
     data class Go(val day: LocalDate) : DaySearch

@@ -15,7 +15,7 @@ public sealed partial class PlayerModel : ObservableObject, IDisposable
     /// <summary>Пока ползунок тащат, не перематываем на каждое движение: каждая перемотка требует новых данных.</summary>
     private static readonly TimeSpan SeekPause = TimeSpan.FromMilliseconds(160);
 
-    private readonly SealedReader reader;
+    private readonly Stream stream;
     private readonly OptionsStore options;
     private readonly DispatcherTimer timer;
     private double? wanted;
@@ -29,10 +29,15 @@ public sealed partial class PlayerModel : ObservableObject, IDisposable
     [ObservableProperty] private string error = "";
     [ObservableProperty] private bool isMuted;
 
-    public PlayerModel(SealedReader reader, string mime, bool isVideo, OptionsStore options, TimeSpan start = default)
+    /// <param name="stream">Запись: расшифровка по ходу дела или открытый файл. Закроет её плеер.</param>
+    /// <param name="mime">Её вид.</param>
+    /// <param name="isVideo">Видео или звук.</param>
+    /// <param name="options">Громкость и повтор.</param>
+    /// <param name="start">С какого места начать.</param>
+    public PlayerModel(Stream stream, string mime, bool isVideo, OptionsStore options, TimeSpan start = default)
     {
-        (this.reader, this.options, IsVideo) = (reader, options, isVideo);
-        Player = new Playback(reader, mime) { Volume = options.Current.Volume, IsLooping = Repeat == Repeat.One };
+        (this.stream, this.options, IsVideo) = (stream, options, isVideo);
+        Player = new Playback(stream, mime) { Volume = options.Current.Volume, IsLooping = Repeat == Repeat.One };
         if (start > TimeSpan.Zero) Player.StartAt(start);
         timer = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Normal, (_, _) => Refresh(), Dispatcher.CurrentDispatcher);
         Player.Play();
@@ -146,9 +151,9 @@ public sealed partial class PlayerModel : ObservableObject, IDisposable
     }
 
     /// <summary>Виноват сам файл, связь или то, что Windows не знает такого вида записи.</summary>
-    private string Explain() => reader.Failure switch
+    private string Explain() => (stream as SealedReader)?.Failure switch
     {
-        SealBrokenException or Telegram.TdError => Messages.Of(reader.Failure),
+        SealBrokenException or Telegram.TdError => Messages.Of(((SealedReader)stream).Failure!),
         _ => IsVideo
             ? "Windows не умеет проигрывать такое видео. Лучше всего подходит MP4 с видео H.264. Можно сохранить обычную копию и открыть её в другой программе."
             : "Windows не умеет проигрывать такой звук. Лучше всего подходят MP3 и M4A. Можно сохранить обычную копию и открыть её в другой программе.",

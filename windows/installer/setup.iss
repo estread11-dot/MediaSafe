@@ -64,11 +64,18 @@ Name: "{autodesktop}\{#Name}"; Filename: "{app}\MediaSafe.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\MediaSafe.exe"; Description: "Открыть программу"; Flags: nowait postinstall skipifsilent
+; Программа обновляет себя сама: после этого она должна открыться снова.
+Filename: "{app}\MediaSafe.exe"; Flags: nowait; Check: IsUpdate
 
 [UninstallRun]
 Filename: "{app}\MediaSafe.exe"; Parameters: "--quit"; Flags: waituntilterminated; RunOnceId: "Quit"
 
 [Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;
+
 function DataFolder: String;
 begin
   Result := ExpandConstant('{localappdata}\MediaSafe');
@@ -89,10 +96,29 @@ begin
     Exec(ExpandConstant('{app}\MediaSafe.exe'), '--quit', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code);
 end;
 
+{ Видео, которым доверяли, лежат обычными файлами. Вместе с программой исчезнет и их список, и напомнить о них
+  будет уже некому. }
+procedure AskAboutOpened;
+var
+  Program_: String;
+  Count: Integer;
+begin
+  Program_ := ExpandConstant('{app}\MediaSafe.exe');
+  if not Exec(Program_, '--quit', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Count) then Exit;
+  if not Exec(Program_, '--opened', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Count) or (Count < 1) or (Count > 200) then Exit;
+  if SuppressibleMsgBox('На этом компьютере лежат открытые видео, без шифрования: ' + IntToStr(Count) + '.' + #13#10 +
+    'Если их оставить, после удаления программы о них никто не напомнит.' + #13#10#13#10 + 'Удалить их? В Telegram всё останется.',
+    mbConfirmation, MB_YESNO, IDNO) <> IDYES then Exit;
+  if Exec(Program_, '--erase-opened', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Count) and (Count > 0) then
+    SuppressibleMsgBox('Удалить вышло не все видео: какие-то открыты или изменены в другой программе.' + #13#10#13#10 +
+      'Они лежат в папке «Открытые видео МедиаСейфа». Удалите её сами.', mbInformation, MB_OK, IDOK);
+end;
+
 { Ключ архива лежит только здесь. Без него и без файла восстановления материалы уже не открыть, поэтому
   спрашиваем дважды, а по умолчанию ничего не трогаем. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usUninstall then AskAboutOpened;
   if (CurUninstallStep <> usPostUninstall) or not DirExists(DataFolder) then Exit;
   if SuppressibleMsgBox('Стереть с этого компьютера ключ архива, вход в Telegram и зашифрованные копии?' + #13#10#13#10 +
     'Если собираетесь поставить программу снова, нажмите «Нет».',

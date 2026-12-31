@@ -4,6 +4,7 @@ import com.mediasafe.app.crypto.Link
 import com.mediasafe.app.crypto.LinkInfo
 import com.mediasafe.app.crypto.LinkedGroup
 import com.mediasafe.app.crypto.PasswordCost
+import com.mediasafe.app.crypto.Reader
 import com.mediasafe.app.storage.ArchiveLock
 import com.mediasafe.app.storage.DeviceCipher
 import com.mediasafe.app.storage.ErrorLog
@@ -42,6 +43,7 @@ import com.mediasafe.app.work.Reserve
 import com.mediasafe.app.work.Shipment
 import com.mediasafe.app.work.Source
 import com.mediasafe.app.work.Synchronizer
+import com.mediasafe.app.work.Trusted
 import com.mediasafe.app.work.Twins
 import com.mediasafe.app.work.Typed
 import com.mediasafe.app.work.Uploader
@@ -114,6 +116,8 @@ class Engine(
     val twins = Twins(catalog, outbox, account, depot)
     val packer = Packer(lock, outbox, catalog, cache, twins, account::serverNow, partSize)
     val originals = Originals(lock, catalog, outbox, cache, depot, scope)
+    /** Видео, которые лежат в приложении без шифрования, потому что им доверяют. */
+    val trusted = Trusted(File(home, "opened"), File(home, "trusted.bin"), cipher, lock, catalog, originals, cache)
     val importer = Importer(lock, packer, twins, outbox, Ledger(File(home, "import.bin")), probe, scope)
     val drafts = Drafts(File(home, "drafts"), lock, packer)
     val typed = Typed(File(home, "typed.bin"), lock)
@@ -154,6 +158,9 @@ class Engine(
         scope.launch { options.state.drop(1).collect { cache.trim() } }
         scope.launch { follow() }
         scope.launch { reserve.run() }
+        scope.launch { trusted.run() }
+        // Сразу после запуска каталог может быть неполным: материалы из очереди узнаются, когда он дочитается.
+        scope.launch { catalog.state.collect { trusted.wake() } }
         scope.launch { keepSaved() }
     }
 
@@ -181,6 +188,9 @@ class Engine(
         key?.erase()
         look()
     }
+
+    /** Видео для плеера: открытый файл, если ему доверяют, а иначе расшифровка по ходу дела. */
+    fun play(chatId: Long, item: ItemCard): Reader = trusted.open(item) ?: originals.open(chatId, item)
 
     /** Посмотреть группы прямо сейчас. */
     fun look() {
@@ -316,6 +326,7 @@ class Engine(
         chats.promote(spare, archive.title)
         importer.move(chatId, spare)
         outbox.move(chatId, spare)
+        trusted.move(chatId, spare)
         // Прежняя группа не принимала файлы, и отправка сделала перерыв. В новую можно сразу.
         uploader.retry()
         val queued = outbox.items.filter { it.chatId == spare }.flatMapTo(HashSet()) { shipment -> shipment.files.map { it.name } }
@@ -387,6 +398,7 @@ class Engine(
         val arrived = catalog.find(chatId)?.files ?: archive.files
         val late = (left + names.mapNotNull { arrived[it] }).toSet() - messages
         names.mapNotNull(DocName::parse).forEach(cache::forget)
+        trusted.forget { it.id == item.id }
         catalog.change(chatId) { it.copy(items = it.items - item.id, files = it.files - names, old = it.old - names) }
         if (late.isNotEmpty()) depot.delete(chatId, late)
     }

@@ -61,7 +61,13 @@ public interface IDepot
     Task<long> SizeOf(long chatId, long messageId);
 
     /// <summary>Читает кусок файла прямо из Telegram, не скачивая остальное.</summary>
-    Task<byte[]> Read(long chatId, long messageId, long offset, int count, CancellationToken stop);
+    /// <param name="chatId">Группа.</param>
+    /// <param name="messageId">Сообщение с файлом.</param>
+    /// <param name="offset">С какого места.</param>
+    /// <param name="count">Сколько.</param>
+    /// <param name="stop">Прекратить.</param>
+    /// <param name="isQuiet">Про запас: всё, что нужно сейчас, скачивается раньше.</param>
+    Task<byte[]> Read(long chatId, long messageId, long offset, int count, CancellationToken stop, bool isQuiet = false);
 
     /// <summary>Файл больше не нужен тому, кто его держал. После последнего стирается временная копия, которую оставила себе библиотека.</summary>
     Task Release(long chatId, long messageId);
@@ -294,14 +300,14 @@ public sealed class Depot : IDepot
 
     public void Hold(long chatId, long messageId) => Interlocked.Increment(ref LineOf(chatId, messageId).Users);
 
-    public async Task<byte[]> Read(long chatId, long messageId, long offset, int count, CancellationToken stop)
+    public async Task<byte[]> Read(long chatId, long messageId, long offset, int count, CancellationToken stop, bool isQuiet = false)
     {
         var line = LineOf(chatId, messageId);
         await line.Turn.WaitAsync(stop).ConfigureAwait(false);
         try
         {
             var (file, _) = await FileIn(chatId, messageId).WaitAsync(stop).ConfigureAwait(false);
-            await td.Call("downloadFile", ("file_id", file), ("priority", 16), ("offset", offset), ("limit", count), ("synchronous", true)).WaitAsync(stop).ConfigureAwait(false);
+            await td.Call("downloadFile", ("file_id", file), ("priority", isQuiet ? 1 : 16), ("offset", offset), ("limit", count), ("synchronous", true)).WaitAsync(stop).ConfigureAwait(false);
             var part = await td.Call("readFilePart", ("file_id", file), ("offset", offset), ("count", count)).WaitAsync(stop).ConfigureAwait(false);
             var data = Convert.FromBase64String(part.Str("data"));
             return data.Length == count ? data : throw new TdError(0, "Файл пришёл не целиком");

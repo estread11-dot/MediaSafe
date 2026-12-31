@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -20,10 +21,13 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.mediasafe.app.App
+import com.mediasafe.app.BuildConfig
 import com.mediasafe.app.MainActivity
 import com.mediasafe.app.R
 import com.mediasafe.app.ui.Words
 import com.mediasafe.app.work.UploadView
+import com.mediasafe.app.work.WaitsWifiException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -32,27 +36,55 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.TimeUnit
 
 /** Уведомление о ходе работы. Названий материалов в нём нет: его видно и на запертом телефоне. */
 class Notifier(private val context: Context) {
+    private val manager = context.getSystemService(NotificationManager::class.java)
+
     init {
-        context.getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(CHANNEL, "Ход отправки", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Ход отправки", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(OPENED, "Открытые видео", NotificationManager.IMPORTANCE_LOW))
     }
+
+    /** Из приложения вышли, а в нём остались видео без шифрования. Названий здесь нет: уведомление видно и на запертом телефоне. */
+    fun opened(count: Int, size: Long) {
+        val erase = PendingIntent.getBroadcast(context, 0, Intent(context, EraseReceiver::class.java), PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(
+            OPENED_ID,
+            Notification.Builder(context, OPENED).setSmallIcon(R.drawable.ic_lock_open).setContentTitle("Открытых видео: $count").setContentText("Лежат в приложении без шифрования, ${Words.size(size)}")
+                .setContentIntent(home()).setOnlyAlertOnce(true).setShowWhen(false)
+                .addAction(Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_delete), "Удалить", erase).build()).build(),
+        )
+    }
+
+    fun forgetOpened() = manager.cancel(OPENED_ID)
+
+    /** Android закрыл приложение, чтобы поставить новую версию. */
+    fun updated() = manager.notify(
+        UPDATED_ID,
+        Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_check).setContentTitle("МедиаСейф обновлён до ${BuildConfig.VERSION_NAME}").setContentText("Нажмите, чтобы открыть")
+            .setContentIntent(home()).setAutoCancel(true).build(),
+    )
+
+    fun forgetUpdated() = manager.cancel(UPDATED_ID)
+
+    private fun home() = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
 
     fun progress(title: String, text: String, percent: Int): Notification = Notification.Builder(context, CHANNEL)
         .setSmallIcon(R.drawable.ic_cloud)
         .setContentTitle(title)
         .setContentText(text)
         .setProgress(100, percent, percent == 0)
-        .setContentIntent(PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+        .setContentIntent(home())
         .setOnlyAlertOnce(true)
         .setOngoing(true)
         .build()
 
     private companion object {
         const val CHANNEL = "progress"
+        const val OPENED = "opened"
+        const val OPENED_ID = 7
+        const val UPDATED_ID = 8
     }
 }
 
@@ -65,6 +97,9 @@ class UploadScheduler(private val context: Context, private val scope: Coroutine
 
     /** Есть что шифровать. Сеть для этого не нужна. */
     fun hold(): Job = scope.launch { turn.withLock { enqueue(SEAL, SealWorker::class.java, NetworkType.NOT_REQUIRED) } }
+
+    /** Есть видео, которые надо скачать и открыть. */
+    fun open(network: NetworkType): Job = scope.launch { turn.withLock { enqueue(OPEN, OpenWorker::class.java, network) } }
 
     private fun enqueue(name: String, worker: Class<out CoroutineWorker>, network: NetworkType) {
         val work = WorkManager.getInstance(context)
@@ -85,6 +120,7 @@ class UploadScheduler(private val context: Context, private val scope: Coroutine
     private companion object {
         const val UPLOAD = "upload"
         const val SEAL = "seal"
+        const val OPEN = "open"
     }
 }
 
@@ -167,6 +203,32 @@ class SealWorker(context: Context, params: WorkerParameters) : KeepingWorker(con
         val view = app.engine.importer.view.value
         val text = if (view == null) "Снятое камерой" else "Осталось: ${Words.files(view.total - view.number + 1)}"
         return app.notifier.progress(if (view?.waiting == true) "Жду места в памяти телефона" else "Шифрую файлы", text, ((view?.fraction ?: 0f) * 100).toInt())
+    }
+}
+
+/** Скачивание видео, которым доверяют. */
+class OpenWorker(context: Context, params: WorkerParameters) : KeepingWorker(context, params) {
+    override val id = 3
+    override val quietMillis = 2000L
+    override fun busy() = app.engine.trusted.view.value.let { it.left > 0 && it.trouble !is WaitsWifiException }
+    override fun moving() = app.engine.trusted.view.value.let { it.id.isNotEmpty() && it.trouble == null }
+    override suspend fun finished() = app.engine.account.eraseCache()
+
+    override fun notice(): Notification {
+        val view = app.engine.trusted.view.value
+        return app.notifier.progress("Сохраняю открытые видео", "Осталось: ${view.left}", (view.fraction * 100).toInt())
+    }
+}
+
+/** Кнопка «Удалить» в уведомлении. Работает и при запертом архиве, и когда приложение уже закрыли. */
+class EraseReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext as App
+        val result = goAsync()
+        app.scope.launch {
+            app.engine.trusted.forgetAll()
+            app.notifier.forgetOpened()
+        }.invokeOnCompletion { result.finish() }
     }
 }
 

@@ -3,7 +3,6 @@ package com.mediasafe.app
 import com.mediasafe.app.crypto.KeyPurpose
 import com.mediasafe.app.crypto.Sealed
 import com.mediasafe.app.storage.OptionsStore
-import com.mediasafe.app.storage.ShelfView
 import com.mediasafe.app.storage.SortBy
 import com.mediasafe.app.vault.Catalog
 import com.mediasafe.app.vault.ItemType
@@ -53,7 +52,10 @@ class UpdateTest : Lab() {
     fun `настройки первой версии остаются`() {
         val file = File(home, "settings.json").apply { writeText("""{"theme":"DARK","cacheLimit":2147483648,"lockAfterMinutes":5,"showAsList":true,"sort":"SIZE","sortBackwards":true,"hideOnShots":false,"keySaved":true,"lastCategory":"x","checkedAt":77}""") }
         val options = OptionsStore(file).state.value
-        assertEquals(listOf(2L shl 30, 5, SortBy.SIZE, false, true, 77L, ShelfView.FEED), options.run { listOf(cacheLimit, lockAfterMinutes, sort, hideOnShots, keySaved, checkedAt, view) })
+        assertEquals(listOf(2L shl 30, 5, SortBy.SIZE, false, true, 77L), options.run { listOf(cacheLimit, lockAfterMinutes, sort, hideOnShots, keySaved, checkedAt) })
+        // В версии 1.5 чат можно было показать плитками и по типу. Таких слов больше нет, но остальное должно уцелеть.
+        file.writeText("""{"theme":"DARK","view":"TILES","sort":"TYPE","keySaved":true,"textSize":20}""")
+        assertEquals(listOf(SortBy.DATE, true, 20), OptionsStore(file).state.value.run { listOf(sort, keySaved, textSize) })
     }
 
     @Test

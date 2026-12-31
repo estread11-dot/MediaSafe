@@ -1,5 +1,6 @@
 package com.mediasafe.app.ui
 
+import android.content.ActivityNotFoundException
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog as Window
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.BarcodeFormat
@@ -64,15 +67,19 @@ import com.mediasafe.app.media.Photos
 import com.mediasafe.app.storage.ArchiveLock
 import com.mediasafe.app.telegram.Refusal
 import com.mediasafe.app.telegram.TdError
+import com.mediasafe.app.upload.Installing
+import com.mediasafe.app.upload.NotInstalledException
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.CategoryCard
 import com.mediasafe.app.vault.ItemCard
+import com.mediasafe.app.work.PageClosedException
+import com.mediasafe.app.work.Release
 import com.mediasafe.app.work.ReserveView
+import com.mediasafe.app.work.UpdateBrokenException
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
-import androidx.compose.ui.window.Dialog as Window
 
 @Composable
 fun Dialogs(model: AppModel) {
@@ -98,6 +105,7 @@ fun Dialogs(model: AppModel) {
             Dialog.Recovery -> RecoveryBox(model, close)
             Dialog.Link -> LinkBox(model, close)
             Dialog.Password -> PasswordBox(model, close)
+            is Dialog.Update -> UpdateBox(model, dialog.release, close)
             is Dialog.Saving -> DialogBox("Сохраняю обычную копию", close, { TextAction("Отмена", onClick = close) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         }
     }
@@ -151,8 +159,14 @@ private fun Ask(question: Dialog.Question, close: () -> Unit) {
     val doing = remember { Doing() }
     val scope = rememberCoroutineScope()
     DialogBox(question.title, { if (!doing.busy) close() }, {
-        TextAction("Отмена", enabled = !doing.busy, onClick = close)
-        TextAction(question.accept, color = if (question.danger) skin.red else skin.link, enabled = !doing.busy) { scope.launch { if (doing.run(question.work)) close() } }
+        TextAction(question.dismiss, enabled = !doing.busy, onClick = close)
+        TextAction(question.accept, color = if (question.danger) skin.red else skin.link, enabled = !doing.busy) {
+            scope.launch {
+                if (!doing.run(question.work)) return@launch
+                question.isAgreed = true
+                close()
+            }
+        }
     }) {
         Note(question.text, color = skin.ink)
         Progress(doing)
@@ -427,6 +441,7 @@ private fun Privacy() {
     part("Не видит", skin.green, "Сами фото, видео, звук и файлы. Миниатюры, названия, комментарии, категории и даты съёмки. Пароль и ключ архива. Всё это шифруется на телефоне, а в Telegram уходит набор случайных на вид байтов со случайным именем.")
     part("Видит", skin.warnText, "Что у вас есть эта группа, как она называется и кто в ней состоит. Когда и сколько файлов вы отправили, скачали и удалили. Размер каждого зашифрованного файла, а он почти равен размеру исходного. С какого адреса в интернете и с какого устройства вы вошли.")
     part("От чего приложение не защитит", skin.ink, "От вируса на самом телефоне, от того, кто узнал пароль и получил ключ, и от того, кто смотрит вам через плечо. Удалённое из группы вернуть нельзя, даже с ключом. Поэтому самое важное храните ещё где-нибудь.")
+    part("С кем ещё связывается приложение", skin.ink, "Только с GitHub: там оно узнаёт, не вышла ли новая версия. О вас и об архиве при этом ничего не передаётся. Выключить это можно в настройках, на странице «Обновления».")
     Note("Шифрование: AES-256-GCM, ключ из пароля получается через Argon2id. Это общепринятые способы, своих мы не придумывали.")
 }
 
@@ -559,3 +574,67 @@ private fun PasswordBox(model: AppModel, close: () -> Unit) {
     }
 }
 
+/** Почему не вышло обновиться, словами. */
+fun explainUpdate(error: IOException) = when (error) {
+    is UpdateBrokenException -> "Скачалось не то, что подписано, и приложение это не поставило. Попробуйте позже."
+    is PageClosedException -> "Страница программы на GitHub пока закрыта, поэтому узнать о новой версии нельзя."
+    is NotInstalledException -> "Android не принял обновление. Попробуйте ещё раз."
+    else -> if ("ENOSPC" in error.message.orEmpty() || "No space" in error.message.orEmpty()) "В телефоне закончилась память." else "Нет связи с GitHub. Проверьте интернет и попробуйте ещё раз."
+}
+
+/** Новая версия: что в ней нового, скачивание и установка. Ставит её Android и сам спрашивает согласие. */
+@Composable
+private fun UpdateBox(model: AppModel, release: Release, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val answer by model.app.installing.collectAsStateWithLifecycle()
+    var share by remember { mutableStateOf<Float?>(null) }
+    var trouble by remember { mutableStateOf("") }
+    // Android ставит приложения только от того, кому это разрешили, и разрешение даётся на отдельной странице.
+    var needsLeave by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { model.app.installing.value = "" }
+    fun start() {
+        needsLeave = false
+        trouble = ""
+        model.app.installing.value = ""
+        share = 0f
+        scope.launch {
+            try {
+                val file = model.app.updates.download(release) { share = it }
+                withContext(Dispatchers.IO) { Installing.start(model.app, file) }
+            } catch (e: IOException) {
+                trouble = explainUpdate(e)
+            } finally {
+                share = null
+            }
+        }
+    }
+    val leave = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { if (Installing.isAllowed(model.app)) start() }
+    DialogBox(if (needsLeave) "Разрешите обновления" else "Вышла версия ${release.number}", close, {
+        TextAction(if (share == null) "Позже" else "Отмена", onClick = close)
+        if (needsLeave) TextAction("Открыть настройку") {
+            model.app.goingAway()
+            try {
+                leave.launch(Installing.leavePage(model.app))
+            } catch (_: ActivityNotFoundException) {
+                // Такой страницы в телефоне нет. Тогда о разрешении спросит сам установщик.
+                start()
+            }
+        } else TextAction("Обновить", enabled = share == null) { if (Installing.isAllowed(model.app)) start() else needsLeave = true }
+    }) {
+        if (needsLeave) {
+            Text("Android ставит новые версии, только если вы разрешили это приложению. Сейчас откроется его настройка: включите там переключатель и вернитесь назад. Это нужно один раз.", color = skin.ink, fontSize = 15.sp, lineHeight = 21.sp)
+            return@DialogBox
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            for (note in release.notes) Row {
+                Box(Modifier.padding(top = 8.dp, end = 11.dp).size(5.dp).background(skin.accent, CircleShape))
+                Text(note, color = skin.ink, fontSize = 15.sp, lineHeight = 21.sp)
+            }
+        }
+        val mobile = remember { model.app.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered }
+        Note("Скачается ${Words.size(release.android?.size ?: 0)}${if (mobile) " через мобильный интернет" else ""}. Потом Android спросит согласие и закроет приложение на несколько секунд. Архив и вход останутся как есть.")
+        Note("Если Google Play Защита предложит проверить приложение, соглашайтесь: ваших данных в нём нет.")
+        share?.let { LinearProgressIndicator({ it }, Modifier.fillMaxWidth(), color = skin.accent, trackColor = skin.line) }
+        ErrorText(trouble.ifEmpty { answer })
+    }
+}

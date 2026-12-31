@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using MediaSafe.Media;
 
 namespace MediaSafe.Ui;
 
@@ -20,9 +21,16 @@ public sealed class Thumb : FrameworkElement
     public static readonly DependencyProperty BackProperty = DependencyProperty.Register(nameof(Back), typeof(Brush), typeof(Thumb),
         new FrameworkPropertyMetadata(Brushes.Transparent, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    /// <summary>Показать картинку целиком, а место вокруг закрыть ею же, растянутой и размытой. Иначе она закрывает всё, и края обрезаются.</summary>
+    public static readonly DependencyProperty IsWholeProperty = DependencyProperty.Register(nameof(IsWhole), typeof(bool), typeof(Thumb),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    /// <summary>Размытый фон чуть темнее самой картинки, чтобы её края были видны.</summary>
+    private static readonly Brush Dim = Solid(0x26);
+
     private bool isWatching;
     private AnimationClock? fade;
-    private BitmapSource? shown;
+    private BitmapSource? shown, blurred;
 
     public Thumb()
     {
@@ -42,12 +50,18 @@ public sealed class Thumb : FrameworkElement
         set => SetValue(BackProperty, value);
     }
 
+    public bool IsWhole
+    {
+        get => (bool)GetValue(IsWholeProperty);
+        set => SetValue(IsWholeProperty, value);
+    }
+
     public double Corner { get; set; } = 8;
 
     private void OnItemChanged(ItemModel? old, ItemModel? next)
     {
         Unwatch(old);
-        (shown, fade) = (next?.Picture, null);
+        (shown, blurred, fade) = (next?.Picture, null, null);
         if (IsLoaded) Watch();
         InvalidateVisual();
     }
@@ -78,7 +92,7 @@ public sealed class Thumb : FrameworkElement
     private void Take(ItemModel item, bool isNew)
     {
         if (ReferenceEquals(shown, item.Picture)) return;
-        shown = item.Picture;
+        (shown, blurred) = (item.Picture, null);
         fade = isNew && shown is not null ? new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)).CreateClock() : null;
         InvalidateVisual();
     }
@@ -95,11 +109,37 @@ public sealed class Thumb : FrameworkElement
             return;
         }
         if (shown is null) return;
-        var brush = new ImageBrush(shown) { Stretch = Stretch.UniformToFill };
-        RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.HighQuality);
         if (fade is not null) drawing.PushOpacity(1, fade);
-        drawing.DrawRoundedRectangle(brush, null, place, Corner, Corner);
+        if (IsWhole && Inside(place) is { } inner)
+        {
+            drawing.DrawRoundedRectangle(Filling(blurred ??= Photos.Blur(shown)), null, place, Corner, Corner);
+            drawing.DrawRoundedRectangle(Dim, null, place, Corner, Corner);
+            drawing.DrawRectangle(Filling(shown), null, inner);
+        }
+        else drawing.DrawRoundedRectangle(Filling(shown), null, place, Corner, Corner);
         if (fade is not null) drawing.Pop();
+    }
+
+    private static ImageBrush Filling(BitmapSource picture)
+    {
+        var brush = new ImageBrush(picture) { Stretch = Stretch.UniformToFill };
+        RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.HighQuality);
+        return brush;
+    }
+
+    /// <summary>Место, где картинка видна целиком. Null, если она и так закрывает всё: полоски в пару точек никому не нужны.</summary>
+    private Rect? Inside(Rect place)
+    {
+        var fit = Math.Min(place.Width / shown!.PixelWidth, place.Height / shown.PixelHeight);
+        var (width, height) = (shown.PixelWidth * fit, shown.PixelHeight * fit);
+        return place.Width - width < 6 && place.Height - height < 6 ? null : new Rect((place.Width - width) / 2, (place.Height - height) / 2, width, height);
+    }
+
+    private static Brush Solid(byte dark)
+    {
+        var brush = new SolidColorBrush(Color.FromArgb(dark, 0, 0, 0));
+        brush.Freeze();
+        return brush;
     }
 
     /// <summary>Светлые точки, разбросанные как попало. Узор повторяется, но этого не видно.</summary>

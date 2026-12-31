@@ -42,12 +42,7 @@ public sealed class ShellTests : LabTests
         return done.Task;
     }
 
-    /// <param name="view">Чаще всего здесь проверяется галерея: в ней виден порядок.</param>
-    private ShellModel Open(Device device, ShelfView view = ShelfView.Tiles)
-    {
-        device.Engine.Options.Update(options => options with { View = view });
-        return new(device.Engine, new Themes(device.Engine.Options, () => false), asked.Add, (text, _) => told.Add(text));
-    }
+    private ShellModel Open(Device device) => new(device.Engine, new Themes(device.Engine.Options, () => false), asked.Add, (text, _) => told.Add(text));
 
     private static Task See(ShellModel shell, Func<bool> ready, string what) => Until(() =>
     {
@@ -55,14 +50,21 @@ public sealed class ShellTests : LabTests
         return ready();
     }, what);
 
-    private static List<ItemModel> Items(ShellModel shell) => [.. shell.Rows.SelectMany(row => row switch
-    {
-        TileRow line => line.Items,
-        ItemModel item => [item],
-        _ => [],
-    })];
+    /// <summary>То, что посередине окна: лента или найденное. Здесь от новых снимков к старым, хотя в ленте новое внизу.</summary>
+    private static List<ItemModel> Items(ShellModel shell) => shell.IsFeed
+        ? [.. shell.Feed.Rows.OfType<MessageRow>().SelectMany(row => row.Items).OrderByDescending(item => item.Card.Created)]
+        : [.. shell.Rows.OfType<ItemModel>()];
 
     private static string Names(ShellModel shell) => string.Join(", ", Items(shell).Select(item => item.Name));
+
+    /// <summary>То, что в галерее справа: месяцы в скобках, ряды плиток через плюс.</summary>
+    private static string Shelf(ShellModel shell) => string.Join(" ", shell.Gallery.Rows.Select(row => row switch
+    {
+        HeadingRow month => $"[{month.Text}]",
+        TileRow line => string.Join("+", line.Items.Select(item => item.Name)),
+        _ => ((ItemModel)row).Name,
+    }));
+
     private static CategoryRow Category(ShellModel shell, string name) => shell.Places.OfType<CategoryRow>().Single(row => row.Title == name);
 
     private T Asked<T>() where T : DialogModel => Assert.IsType<T>(asked[^1]);
@@ -120,8 +122,7 @@ public sealed class ShellTests : LabTests
         shell.Search = "собаки";
         Assert.Equal("Пёс.jpg", Names(shell));
         shell.Search = "";
-        // Нажали на ту же строку справа ещё раз, и снова видно всё.
-        shell.FilterByCommand.Execute(Section.Videos);
+        shell.OpenSectionCommand.Execute(Section.All);
         Assert.Equal((Section.All, 5, 4), (shell.Section, Items(shell).Count, shell.Places.Count));
 
         shell.Place = Category(shell, "Лисы");
@@ -147,7 +148,7 @@ public sealed class ShellTests : LabTests
         shell.Typed = "другое";
         var file = Path.Combine(device.Folder, "typed.bin");
         await Until(() => File.Exists(file), "черновик на диске");
-        Assert.False(File.ReadAllBytes(file).AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(secret)) >= 0);
+        Assert.False(Contents(file).AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(secret)) >= 0);
 
         // Архив запирается сам, без кнопки. Пока он заперт, черновик не прочитать.
         shell.Dispose();
@@ -184,7 +185,6 @@ public sealed class ShellTests : LabTests
     {
         const string secret = "Код от калитки совершенно секретный";
         var (device, chat, shell) = await Filled();
-        shell.ShowAsCommand.Execute(ShelfView.Feed);
         shell.Place = Category(shell, "Лисы");
         shell.Typed = "  недописанное";
         // Черновик у каждой категории свой.
@@ -195,7 +195,8 @@ public sealed class ShellTests : LabTests
         shell.SendCommand.Execute(null);
         Assert.Equal(("", Section.All), (shell.Typed, shell.Section));
         var row = Assert.IsType<TextRow>(shell.Feed.Rows[^1]);
-        Assert.Equal(($"{secret} \n вторая строка", "Собаки", true), (row.Item.Comment, row.Emblem!.Name, row.Item.IsNote));
+        // Внутри категории её название над сообщением не нужно.
+        Assert.Equal(($"{secret} \n вторая строка", null, true), (row.Item.Comment, row.Emblem, row.Item.IsNote));
         Assert.StartsWith(secret, Category(shell, "Собаки").Preview);
         shell.Place = Category(shell, "Лисы");
         Assert.Equal("  недописанное", shell.Typed);
@@ -212,7 +213,7 @@ public sealed class ShellTests : LabTests
 
         // На сервере и на диске только шифр.
         var needle = System.Text.Encoding.UTF8.GetBytes(secret);
-        foreach (var file in Directory.EnumerateFiles(Home, "*", SearchOption.AllDirectories)) Assert.False(File.ReadAllBytes(file).AsSpan().IndexOf(needle) >= 0, file);
+        foreach (var file in Directory.EnumerateFiles(Home, "*", SearchOption.AllDirectories)) Assert.False(Contents(file).AsSpan().IndexOf(needle) >= 0, file);
 
         var phone = await NewDevice("второй компьютер");
         phone.Engine.Keys.Import(device.Engine.Keys.Export(Device.Password), Device.Password, Device.Password);
@@ -242,7 +243,10 @@ public sealed class ShellTests : LabTests
         shell.ShowsInfo = true;
         device.Engine.Options.Update(options => options with { Volume = 0.3, Scale = 135 });
         shell.Refresh();
-        Assert.DoesNotContain(heard, name => name is nameof(ShellModel.View) or nameof(ShellModel.Sort) or nameof(ShellModel.GroupsPictures) or nameof(ShellModel.Place) or nameof(ShellModel.Section));
+        shell.OpenGalleryCommand.Execute(Section.Photos);
+        shell.SortAsCommand.Execute(SortBy.Size);
+        Assert.DoesNotContain(heard, name => name is nameof(ShellModel.Search) or nameof(ShellModel.GroupsPictures) or nameof(ShellModel.Place) or nameof(ShellModel.Section));
+        Assert.Contains(nameof(ShellModel.Sort), heard);
         shell.GroupsPictures = true;
         Assert.Contains(nameof(ShellModel.GroupsPictures), heard);
     });
@@ -266,32 +270,95 @@ public sealed class ShellTests : LabTests
     });
 
     [Fact]
-    public Task Order_view_and_search_work_together() => OnScreen(async () =>
+    public Task The_gallery_lies_in_the_panel_like_in_a_profile() => OnScreen(async () =>
     {
-        var (device, _, shell) = await Filled();
-        // Заголовки месяцев, а ряды по три плитки.
-        shell.Fit(560);
-        shell.Refresh();
-        Assert.Equal(DateTime.Today.Year == 2026 ? "Декабрь" : "Декабрь 2026", ((HeadingRow)shell.Rows[0]).Text);
-        Assert.Equal((3, 2), (((TileRow)shell.Rows[1]).Columns, ((TileRow)shell.Rows[1]).Items.Count));
+        var (device, chat, shell) = await Filled();
+        string Month(string name, int year) => $"[{name}{(DateTime.Today.Year == year ? "" : $" {year}")}]";
+        shell.ShowsInfo = true;
+        Assert.False(shell.Gallery.IsOpen);
+        // «3 фотографии»: плитки по месяцам, а лента посередине остаётся какой была.
+        shell.OpenGalleryCommand.Execute(shell.Info.Rows[0].Section);
+        Assert.Equal(("Фотографии", true, true), (shell.Gallery.Title, shell.Gallery.IsOpen, shell.IsFeed));
+        Assert.Equal($"{Month("Декабрь", 2026)} Лиса 10.jpg+Лиса 9.jpg {Month("Май", 2025)} Пёс.jpg", Shelf(shell));
+        Assert.Equal(5, Items(shell).Count);
 
+        // Порядок и вид строками. Повторный выбор порядка переворачивает его.
         shell.SortAsCommand.Execute(SortBy.Size);
-        shell.Refresh();
-        Assert.Equal("Прыжок.mp4, Лиса 9.jpg, Пёс.jpg, Лиса 10.jpg, Записка.txt", Names(shell));
+        Assert.Equal("Лиса 9.jpg+Пёс.jpg+Лиса 10.jpg", Shelf(shell));
         shell.SortAsCommand.Execute(SortBy.Name);
-        shell.ShowAsCommand.Execute(ShelfView.List);
-        shell.Refresh();
-        // «Лиса 9» раньше «Лиса 10»: числа сравниваются как числа.
-        Assert.Equal("Записка.txt, Лиса 9.jpg, Лиса 10.jpg, Пёс.jpg, Прыжок.mp4", Names(shell));
-        Assert.All(shell.Rows, row => Assert.IsType<ItemModel>(row));
+        shell.GalleryAsList = true;
+        // «Лиса 9» раньше «Лиса 10»: числа сравниваются как числа. Снимок с подписью стоит по ней.
+        Assert.Equal("Лиса 9.jpg Пёс.jpg Лиса 10.jpg", Shelf(shell));
+        Assert.All(shell.Gallery.Rows, row => Assert.IsType<ItemModel>(row));
         shell.SortAsCommand.Execute(SortBy.Name);
-        shell.Refresh();
-        Assert.StartsWith("Прыжок.mp4", Names(shell));
-        shell.SortAsCommand.Execute(SortBy.Type);
-        shell.Refresh();
-        Assert.Equal(["Фото", "Видео", "Файл"], shell.Rows.OfType<HeadingRow>().Select(row => row.Text));
+        Assert.Equal("Лиса 10.jpg Пёс.jpg Лиса 9.jpg", Shelf(shell));
         shell.SortAsCommand.Execute(SortBy.Date);
+        shell.GalleryAsList = false;
 
+        // В категории её снимки, а там, где снимков нет, снова видны сведения.
+        shell.Place = Category(shell, "Лисы");
+        Assert.Equal($"{Month("Декабрь", 2026)} Лиса 10.jpg+Лиса 9.jpg", Shelf(shell));
+        shell.Place = Category(shell, "Без категории");
+        Assert.Equal((false, 0), (shell.Gallery.IsOpen, shell.Gallery.Rows.Count));
+        shell.Place = shell.Places[0];
+
+        // Нажатие листает только галерею, хотя в ленте рядом и видео.
+        shell.OpenGalleryCommand.Execute(Section.Photos);
+        shell.OpenListedCommand.Execute(shell.Gallery.Items[1]);
+        Assert.Equal(("Лиса 9.jpg", "2 из 3"), (shell.Viewer!.Title, shell.Viewer.Place));
+        shell.CloseViewer();
+
+        // Выбирать можно и в галерее, даже если на полосе слева открыт другой раздел.
+        shell.OpenSectionCommand.Execute(Section.Videos);
+        Assert.Equal((1, 3), (Items(shell).Count, shell.Gallery.Items.Count));
+        shell.TogglePickedCommand.Execute(shell.Gallery.Items[2]);
+        Assert.Equal("Выбрано: 1", shell.PickedText);
+        shell.PickAllCommand.Execute(null);
+        Assert.Equal("Выбрано: 3", shell.PickedText);
+        shell.CloseGalleryCommand.Execute(null);
+        Assert.Equal((false, false), (shell.IsPicking, shell.Gallery.IsOpen));
+
+        // Отсюда же видно, что было рядом: раздел на полосе уступает.
+        shell.OpenGalleryCommand.Execute(Section.Photos);
+        FeedRow? found = null;
+        shell.Feed.Revealed += row => found = row;
+        shell.ShowInFeedCommand.Execute(shell.Gallery.Items[2]);
+        Assert.Equal((Section.All, "Пёс.jpg", true), (shell.Section, ((MessageRow)found!).Items[0].Name, shell.Gallery.IsOpen));
+
+        // Сообщения строками, и нажатие показывает своё в ленте.
+        shell.Typed = "записка себе";
+        shell.SendCommand.Execute(null);
+        shell.OpenGalleryCommand.Execute(Section.Notes);
+        Assert.Equal(("Сообщения", false), (shell.Gallery.Title, shell.Gallery.CanTile));
+        shell.OpenListedCommand.Execute(shell.Gallery.Items.Single());
+        Assert.IsType<TextRow>(found);
+
+        // Удалили последнее, и показывать больше нечего.
+        await device.Engine.Erase(chat.ChatId, shell.Gallery.Items.Single().Card);
+        shell.Refresh();
+        Assert.False(shell.Gallery.IsOpen);
+        shell.OpenGalleryCommand.Execute(Section.Files);
+        shell.ShowsInfo = false;
+        Assert.False(shell.Gallery.IsOpen);
+    });
+
+    [Theory]
+    [InlineData("Tiles", "Type")]
+    [InlineData("List", "Size")]
+    public Task Settings_of_older_versions_are_not_lost(string view, string sort) => OnScreen(async () =>
+    {
+        // До версии 1.6 галерея и порядок «по типу» выбирались для самой ленты.
+        var path = Path.Combine(Home, "settings.json");
+        File.WriteAllText(path, $$"""{ "Theme": "Dark", "View": "{{view}}", "Sort": "{{sort}}", "SortBackwards": false, "Volume": 0.4, "KeySaved": true }""");
+        var options = new OptionsStore(path);
+        Assert.Equal((ThemeChoice.Dark, 0.4, true), (options.Current.Theme, options.Current.Volume, options.Current.KeySaved));
+        await Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task Search_finds_by_words_and_days() => OnScreen(async () =>
+    {
+        var (_, _, shell) = await Filled();
         foreach (var (text, found) in new[]
         {
             ("река", ""), ("реки", "Лиса 10.jpg"), ("лисенок", "Прыжок.mp4"), ("ЛИСЫ", "Лиса 10.jpg, Лиса 9.jpg, Прыжок.mp4"), ("собаки", "Пёс.jpg"), ("пес", "Пёс.jpg"),
@@ -302,9 +369,12 @@ public sealed class ShellTests : LabTests
             Assert.True(Names(shell) == found, $"«{text}»: {Names(shell)}");
         }
         Assert.False(shell.CanAttach);
+        shell.Search = "лисы";
+        // Над найденным месяцы, а в самих строках видно, из какой оно категории.
+        Assert.Equal(2, shell.Rows.OfType<HeadingRow>().Count());
+        Assert.All(Items(shell), item => Assert.StartsWith("Лисы, ", item.About));
         shell.Search = "";
         Assert.Equal(5, Items(shell).Count);
-        Assert.Equal(ShelfView.List, device.Engine.Options.Current.View);
     });
 
     [Fact]

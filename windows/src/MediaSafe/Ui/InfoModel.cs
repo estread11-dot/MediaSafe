@@ -13,11 +13,10 @@ public sealed record Tip(string Title, string Text)
     public static Tip Insurance { get; } = new("Застрахуйте архив от удаления", "Тогда случайно удалённое в настоящем Telegram вернётся само. Нажмите, чтобы включить");
 }
 
-/// <summary>Строка сведений: «245 фотографий». Нажатие оставляет в ленте только их.</summary>
+/// <summary>Строка сведений: «245 фотографий». Нажатие открывает галерею.</summary>
 public sealed partial class InfoRow(Section section) : ObservableObject
 {
     [ObservableProperty] private string text = "";
-    [ObservableProperty] private bool isActive;
 
     public Section Section { get; } = section;
 
@@ -43,9 +42,12 @@ public sealed partial class InfoModel : ObservableObject
 
     [ObservableProperty] private string insurance = "";
 
+    /// <summary>В том же порядке, что в профиле Telegram.</summary>
+    private static readonly Section[] Order = [Section.Photos, Section.Videos, Section.Files, Section.Music, Section.Links, Section.Notes];
+
     public ObservableCollection<InfoRow> Rows { get; } = [];
 
-    internal void Show(PlaceRow? place, Archive? archive, ChatInfo? chat, int[] counts, string about, Section section)
+    internal void Show(PlaceRow? place, Archive? archive, ChatInfo? chat, int[] counts, string about)
     {
         if (place is null || archive is null)
         {
@@ -65,16 +67,17 @@ public sealed partial class InfoModel : ObservableObject
             _ => $"{(chat.IsChannel ? "Закрытый канал" : "Закрытая группа")}, {Words.Members(chat.Members)}",
         };
         SecrecyNote = IsTrouble ? "Содержимое зашифровано, но сами файлы видны всем" : IsGroup ? "В настоящем Telegram здесь лежит только шифр" : "Название зашифровано, Telegram его не видит";
-        Rows.Become([.. SectionTab.Names.Where(name => name.Section != Section.All && counts[(int)name.Section] > 0).Select(name => Rows.FirstOrDefault(row => row.Section == name.Section) ?? new InfoRow(name.Section))]);
+        Rows.Become([.. Order.Where(section => counts[(int)section] > 0).Select(section => Rows.FirstOrDefault(row => row.Section == section) ?? new InfoRow(section))]);
         foreach (var row in Rows)
         {
             var count = counts[(int)row.Section];
-            row.IsActive = row.Section == section;
+
             row.Text = row.Section switch
             {
                 Section.Photos => Words.Photos(count),
                 Section.Videos => Words.Videos(count),
                 Section.Music => Words.Songs(count),
+                Section.Links => Words.Links(count),
                 Section.Notes => Words.Notes(count),
                 _ => Words.Files(count),
             };

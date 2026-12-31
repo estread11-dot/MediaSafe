@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using MediaSafe.Storage;
 using MediaSafe.Vault;
 
 namespace MediaSafe.Ui;
@@ -28,7 +29,13 @@ public partial class ShellView
     private bool isGoingDown;
 
     /// <summary>Что было наверху, пока ленту меняют.</summary>
-    private (FeedRow? Row, double Y) held;
+    private Spot? held;
+
+    /// <summary>Сообщение наверху ленты: где стоит его начало и какая часть уже прокручена. Картинка могла стать меньше, и тогда важно именно это.</summary>
+    private sealed record Spot(FeedRow Row, double Y, double Height)
+    {
+        public double At(double height) => Y < 0 && Height > 0 ? Y / Height * height : Y;
+    }
 
     public ShellView()
     {
@@ -57,7 +64,9 @@ public partial class ShellView
         model.Feed.Changing += OnFeedChanging;
         model.Feed.Changed += OnFeedChanged;
         model.Feed.Revealed += OnRevealed;
+        model.Gallery.PropertyChanged += OnGalleryChanged;
         model.Sent += OnSent;
+        model.FitGallery(InfoSide.Width - 1);
     }
 
     private void Leave(ShellModel model)
@@ -66,6 +75,7 @@ public partial class ShellView
         model.Feed.Changing -= OnFeedChanging;
         model.Feed.Changed -= OnFeedChanged;
         model.Feed.Revealed -= OnRevealed;
+        model.Gallery.PropertyChanged -= OnGalleryChanged;
         model.Sent -= OnSent;
     }
 
@@ -92,12 +102,23 @@ public partial class ShellView
     {
         if (change.PropertyName == nameof(ShellModel.IsDrawerOpen)) MoveDrawer(Model.IsDrawerOpen);
         if (change.PropertyName is nameof(ShellModel.Videos) or nameof(ShellModel.IsFeed)) LookSoon();
-        // Другая категория показывается с начала, а лента с конца: новое в ней внизу.
-        if (change.PropertyName is not (nameof(ShellModel.Place) or nameof(ShellModel.Section) or nameof(ShellModel.GroupsPictures) or nameof(ShellModel.Search) or nameof(ShellModel.Sort) or nameof(ShellModel.View))) return;
-        (Items.Template.FindName("Scroll", Items) as ScrollViewer)?.ScrollToTop();
+        // Найденное и галерея показываются с начала, а лента с конца: новое в ней внизу.
+        if (change.PropertyName is nameof(ShellModel.Place) or nameof(ShellModel.Sort) or nameof(ShellModel.GalleryAsList)) ToTop(Shelf);
+        if (change.PropertyName is not (nameof(ShellModel.Place) or nameof(ShellModel.Section) or nameof(ShellModel.GroupsPictures) or nameof(ShellModel.Search))) return;
+        ToTop(Items);
         isAtBottom = true;
         ToBottom();
     }
+
+    private void OnGalleryChanged(object? sender, PropertyChangedEventArgs change)
+    {
+        if (change.PropertyName == nameof(GalleryModel.Kind)) ToTop(Shelf);
+    }
+
+    /// <summary>Строки сменятся чуть позже, и список, который их ещё не видел, наверху бы не удержался.</summary>
+    private void ToTop(ItemsControl list) => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ScrollOf(list)?.ScrollToTop());
+
+    private static ScrollViewer? ScrollOf(ItemsControl list) => list.Template?.FindName("Scroll", list) as ScrollViewer;
 
     private void FollowScroll()
     {
@@ -117,12 +138,19 @@ public partial class ShellView
         ToBottom();
     }
 
-    /// <summary>Сообщения высокие, поэтому колесо листает их крупнее, чем обычный список: щелчок сдвигает на 120 точек, а не на 48.</summary>
     private void OnWheel(object sender, MouseWheelEventArgs e)
     {
-        if ((Model.IsFeed ? scroll : Items.Template.FindName("Scroll", Items) as ScrollViewer) is not { } place) return;
         // Колесо крутят вверх, значит, стоять внизу больше не надо.
         isAtBottom &= e.Delta < 0;
+        Turn(Model.IsFeed ? scroll : ScrollOf(Items), e);
+    }
+
+    private void OnShelfWheel(object sender, MouseWheelEventArgs e) => Turn(ScrollOf(Shelf), e);
+
+    /// <summary>Сообщения и плитки высокие, поэтому колесо листает их крупнее, чем обычный список: щелчок сдвигает на 120 точек, а не на 48.</summary>
+    private static void Turn(ScrollViewer? place, MouseWheelEventArgs e)
+    {
+        if (place is null) return;
         var click = SystemParameters.WheelScrollLines is >= 0 and var lines ? lines * 40 : place.ViewportHeight;
         place.ScrollToVerticalOffset(place.VerticalOffset - click * e.Delta / Mouse.MouseWheelDeltaForOneLine);
         // Быстрое колесо щёлкает по нескольку раз за кадр. Без этого следующий щелчок считал бы от старого места и пропадал.
@@ -130,19 +158,19 @@ public partial class ShellView
         e.Handled = true;
     }
 
-    private void OnFeedChanging() => held = isAtBottom || scroll is null ? default : Top();
+    private void OnFeedChanging() => held = isAtBottom || scroll is null ? null : Top();
 
     private void OnFeedChanged(bool replaced)
     {
         if (isAtBottom) ToBottom();
         // Пришло сразу много, например прочитался каталог: то, на что смотрят, должно остаться на месте.
-        else if (replaced && held.Row is not null && Model.Feed.Rows.Contains(held.Row)) Bring(held.Row, held.Y, DispatcherPriority.Loaded);
-        held = default;
+        else if (replaced && held is not null && Model.Feed.Rows.Contains(held.Row)) Bring(held.Row, held.At, DispatcherPriority.Loaded);
+        held = null;
         LookSoon();
     }
 
     /// <summary>Сообщение, которое сейчас наверху, и где стоит его начало.</summary>
-    private (FeedRow? Row, double Y) Top() => Rows().LastOrDefault(row => row.Y <= Above);
+    private Spot? Top() => Rows().LastOrDefault(spot => spot.Y <= Above);
 
     /// <summary>Высота строк, до которых ещё не докрутили, известна лишь примерно, поэтому до самого низа доходим в несколько шагов.</summary>
     private void ToBottom()
@@ -164,10 +192,13 @@ public partial class ShellView
         });
     }
 
-    private void OnRevealed(FeedRow row) => Bring(row, row is DayRow ? 0 : Above, DispatcherPriority.Background);
+    private void OnRevealed(FeedRow row) => Bring(row, _ => row is DayRow ? 0 : Above, DispatcherPriority.Background);
 
-    /// <summary>Ставит строку на нужную высоту от верха ленты.</summary>
-    private void Bring(FeedRow row, double to, DispatcherPriority when)
+    /// <summary>Ставит строку на нужное место от верха ленты.</summary>
+    /// <param name="row">Какую.</param>
+    /// <param name="to">Куда, если высота у неё такая.</param>
+    /// <param name="when">Когда лента будет готова.</param>
+    private void Bring(FeedRow row, Func<double, double> to, DispatcherPriority when)
     {
         isAtBottom = false;
         // Лента ещё строится: показываем найденное, когда она будет готова.
@@ -182,7 +213,7 @@ public partial class ShellView
                     Messages.ScrollIntoView(row);
                     continue;
                 }
-                var off = place.TransformToAncestor(scroll).Transform(default).Y - to;
+                var off = place.TransformToAncestor(scroll).Transform(default).Y - to(place.ActualHeight);
                 if (Math.Abs(off) < 2) break;
                 var before = scroll.VerticalOffset;
                 scroll.ScrollToVerticalOffset(before + off);
@@ -227,8 +258,15 @@ public partial class ShellView
 
     private void OnFind(object sender, RoutedEventArgs e) => FocusSearch();
 
-    /// <summary>В узком окне сведения ложатся поверх ленты, а в широком стоят рядом с ней.</summary>
-    private void OnSize(object sender, SizeChangedEventArgs e) => Grid.SetColumn(InfoSide, e.NewSize.Width < 1060 ? 2 : 3);
+    /// <summary>В узком окне сведения ложатся поверх ленты, а в широком стоят рядом с ней. Ширина у них та же, что в Telegram.</summary>
+    private void OnSize(object sender, SizeChangedEventArgs e)
+    {
+        Grid.SetColumn(InfoSide, IsNarrow(e.NewSize.Width) ? 2 : 3);
+        InfoSide.Width = e.NewSize.Width < 1240 ? 345 : 392;
+        (DataContext as ShellModel)?.FitGallery(InfoSide.Width - 1);
+    }
+
+    private static bool IsNarrow(double width) => width < 1060;
 
     private void LookSoon()
     {
@@ -271,7 +309,7 @@ public partial class ShellView
     {
         FeedRow? top = null;
         var isOnScreen = false;
-        foreach (var (row, y) in Rows())
+        foreach (var (row, y, _) in Rows())
         {
             if (y <= 8) top = row;
             // Настоящая дата уже стоит на этом месте, второй над ней не нужно.
@@ -299,11 +337,11 @@ public partial class ShellView
     }
 
     /// <summary>Строки ленты, которые сейчас построены, и где они стоят.</summary>
-    private IEnumerable<(FeedRow Row, double Y)> Rows()
+    private IEnumerable<Spot> Rows()
     {
         if (Panel(Messages) is not { } panel) yield break;
         foreach (UIElement child in panel.Children)
-            if (child is ListBoxItem { DataContext: FeedRow row } place && place.IsVisible) yield return (row, place.TransformToAncestor(scroll!).Transform(default).Y);
+            if (child is ListBoxItem { DataContext: FeedRow row } place && place.IsVisible) yield return new Spot(row, place.TransformToAncestor(scroll!).Transform(default).Y, place.ActualHeight);
     }
 
     private void OnFloatingDay(object sender, RoutedEventArgs e)
@@ -334,9 +372,9 @@ public partial class ShellView
     private void OnFeedSize(object sender, SizeChangedEventArgs e)
     {
         if (DataContext is not ShellModel model) return;
-        var seen = scroll is null || isAtBottom || !e.WidthChanged ? default : Top();
+        var seen = scroll is null || isAtBottom || !e.WidthChanged ? null : Top();
         model.Fit(e.NewSize.Width - 26);
-        if (seen.Row is not null) Bring(seen.Row, seen.Y, DispatcherPriority.Loaded);
+        if (seen is not null) Bring(seen.Row, seen.At, DispatcherPriority.Loaded);
         else if (isAtBottom && e.WidthChanged) ToBottom();
     }
 
@@ -368,11 +406,30 @@ public partial class ShellView
 
     private void OnOpenTelegram(object sender, RoutedEventArgs e) => Model.OpenTelegramCommand.Execute(Of<PlaceRow>(sender));
     private void OnPick(object sender, RoutedEventArgs e) => Model.TogglePicked(Of<ItemModel>(sender));
-    private void OnShowInFeed(object sender, RoutedEventArgs e) => Model.ShowInFeed(Of<ItemModel>(sender));
+    private void OnShowInFeed(object sender, RoutedEventArgs e)
+    {
+        Model.ShowInFeed(Of<ItemModel>(sender));
+        // В узком окне сведения закрывали бы как раз то, что просили показать.
+        if (IsNarrow(ActualWidth)) Model.ShowsInfo = false;
+    }
     private void OnEdit(object sender, RoutedEventArgs e) => Model.Edit(Of<ItemModel>(sender));
     private void OnMove(object sender, RoutedEventArgs e) => Model.MoveOneCommand.Execute(Of<ItemModel>(sender));
     private void OnSave(object sender, RoutedEventArgs e) => Model.Save([Of<ItemModel>(sender)]);
     private void OnDelete(object sender, RoutedEventArgs e) => Model.Delete([Of<ItemModel>(sender)]);
+    private void OnLink(object sender, RoutedEventArgs e) => Links.Site(Of<LinkRow>(sender).Url);
+    private void OnCopyLink(object sender, RoutedEventArgs e) => Model.Copy(Of<LinkRow>(sender).Url, "Ссылка скопирована.");
+
+    private void OnShowLink(object sender, RoutedEventArgs e)
+    {
+        Model.ShowInFeed(Of<LinkRow>(sender).Item);
+        if (IsNarrow(ActualWidth)) Model.ShowsInfo = false;
+    }
+
+    private void OnTrust(object sender, RoutedEventArgs e) => Model.Trust(Of<ItemModel>(sender));
+    private void OnDistrust(object sender, RoutedEventArgs e) => Model.Distrust(Of<ItemModel>(sender)).Watch("Открытое видео");
+    private void OnShowOpened(object sender, RoutedEventArgs e) => Model.ShowOpened(Of<ItemModel>(sender));
+    private void OnTrustAll(object sender, RoutedEventArgs e) => Model.TrustAllCommand.Execute(Of<PlaceRow>(sender));
+    private void OnEraseOpened(object sender, RoutedEventArgs e) => Model.EraseOpenedCommand.Execute(Of<PlaceRow>(sender));
     private void OnAddCategory(object sender, RoutedEventArgs e) => Model.AddCategoryCommand.Execute(Of<PlaceRow>(sender));
     private void OnOpenFolder(object sender, RoutedEventArgs e) => Model.OpenFolderCommand.Execute(Of<PlaceRow>(sender));
     private void OnRemoveGroup(object sender, RoutedEventArgs e) => Model.RemoveGroupCommand.Execute(Of<ArchiveRow>(sender));

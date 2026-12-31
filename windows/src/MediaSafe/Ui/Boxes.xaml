@@ -37,6 +37,7 @@
             <ProgressBar IsIndeterminate="True" Margin="0,16,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" />
             <StackPanel Style="{StaticResource BoxButtons}">
                 <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" />
+                <Button Style="{StaticResource FlatButton}" Content="{Binding Other}" Command="{Binding DecideCommand}" IsEnabled="{Binding IsFree}" Visibility="{Binding Other, Converter={StaticResource Visible}}" />
                 <Button Style="{StaticResource FlatButton}" Content="{Binding Accept}" Command="{Binding AgreeCommand}" IsEnabled="{Binding IsFree}" Visibility="{Binding IsCalm, Converter={StaticResource Visible}}" />
                 <Button Style="{StaticResource RedButton}" Content="{Binding Accept}" Command="{Binding AgreeCommand}" IsEnabled="{Binding IsFree}" Visibility="{Binding IsDangerous, Converter={StaticResource Visible}}" />
             </StackPanel>
@@ -406,10 +407,42 @@
                     <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0" Text="Что у вас есть эта группа, как она называется и кто в ней состоит. Когда и сколько файлов вы отправили, скачали и удалили. Размер каждого зашифрованного файла, а он почти равен размеру исходного. С какого адреса в интернете и с какого устройства вы вошли." />
                     <TextBlock Style="{StaticResource Name}" Text="От чего программа не защитит" Margin="0,18,0,0" />
                     <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0" Text="От вируса на самом компьютере, от того, кто узнал пароль и получил ключ, и от того, кто смотрит вам через плечо. Удалённое из группы вернуть нельзя, даже с ключом. Поэтому самое важное храните ещё где-нибудь." />
+                    <TextBlock Style="{StaticResource Name}" Text="С кем ещё связывается программа" Margin="0,18,0,0" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0" Text="Только с GitHub: там она узнаёт, не вышла ли новая версия. О вас и об архиве при этом ничего не передаётся. Выключить это можно в продвинутых настройках." />
                     <TextBlock Style="{StaticResource Small}" Margin="0,18,0,0" Text="Шифрование: AES-256-GCM, ключ из пароля получается через Argon2id. Это общепринятые способы, своих мы не придумывали." />
                 </StackPanel>
             </ScrollViewer>
         </DockPanel>
+    </DataTemplate>
+
+    <!-- Новая версия -->
+    <DataTemplate DataType="{x:Type ui:UpdateModel}">
+        <StackPanel Width="400" Margin="24,20">
+            <TextBlock Style="{StaticResource BoxTitle}" Text="{Binding Title}" />
+            <ScrollViewer MaxHeight="300" Margin="0,10,0,0">
+                <ItemsControl ItemsSource="{Binding Notes}" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel Margin="0,0,8,7">
+                                <Ellipse DockPanel.Dock="Left" Width="5" Height="5" Fill="{DynamicResource Accent}" VerticalAlignment="Top" Margin="1,7,10,0" />
+                                <TextBlock Style="{StaticResource Body}" Text="{Binding}" />
+                            </DockPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+            <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" Text="{Binding Size, StringFormat=Скачается {0}. Программа закроется\, обновится и откроется снова\, а отправка продолжится сама.}" />
+            <TextBlock Style="{StaticResource BoxError}" Text="{Binding Error}" Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+            <StackPanel Margin="0,14,0,0" Visibility="{Binding IsLoading, Converter={StaticResource Visible}}">
+                <TextBlock Style="{StaticResource Small}" Text="{Binding Text}" Margin="0,0,0,6" />
+                <ProgressBar Value="{Binding Percent, Mode=OneWay}" />
+            </StackPanel>
+            <StackPanel Style="{StaticResource BoxButtons}">
+                <Button Style="{StaticResource FlatButton}" Content="Позже" Command="{Binding CloseCommand}" Visibility="{Binding CanStart, Converter={StaticResource Visible}}" />
+                <Button Style="{StaticResource FlatButton}" Content="Отмена" Command="{Binding CloseCommand}" Visibility="{Binding IsLoading, Converter={StaticResource Visible}}" />
+                <Button Style="{StaticResource FlatButton}" Content="Обновить" Command="{Binding StartCommand}" Visibility="{Binding CanStart, Converter={StaticResource Visible}}" />
+            </StackPanel>
+        </StackPanel>
     </DataTemplate>
 
     <!-- Галерея фонов -->
@@ -720,11 +753,37 @@
                 </ScrollViewer>
                 <ScrollViewer Visibility="{Binding Page, Converter={StaticResource Visible}, ConverterParameter=Advanced}">
                     <StackPanel Margin="0,4,0,14">
+                        <TextBlock Style="{StaticResource Section}" Text="Обновления" />
+                        <TextBlock Style="{StaticResource Body}" Margin="24,0,24,6" Text="{Binding UpdateState}" />
+                        <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE896;" ui:Look.Ink="{DynamicResource Accent}" Foreground="{DynamicResource Link}" Content="{Binding UpdateName}" Command="{Binding OpenUpdateCommand}" Visibility="{Binding UpdateName, Converter={StaticResource Visible}}" />
+                        <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE72C;" Content="Проверить обновления" Command="{Binding CheckUpdateCommand}" />
+                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding CheckUpdates}" AutomationProperties.Name="Проверять самой">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource Row}" Text="Проверять самой" />
+                                <TextBlock Style="{StaticResource Small}" Text="Два раза в день программа спрашивает у GitHub, не вышла ли новая версия. О вас при этом ничего не передаётся, а ставится обновление, только когда вы нажмёте «Обновить»." />
+                            </StackPanel>
+                        </CheckBox>
+                        <Border Style="{StaticResource Gap}" Margin="0,8" />
                         <TextBlock Style="{StaticResource Section}" Text="Данные и память" />
                         <TextBlock Style="{StaticResource Small}" Margin="24,0,24,12" Text="Скачанное остаётся на этом компьютере зашифрованным, чтобы не скачивать его снова. Когда места не хватает, первым стирается то, что вы дольше не открывали." />
                         <ComboBox ui:Look.Label="Отвести под это не больше" ItemsSource="{Binding CacheChoices}" SelectedItem="{Binding CacheLimit}" Margin="24,0,24,6" />
                         <TextBlock Style="{StaticResource Small}" Margin="24,2,24,6" Text="{Binding CacheUsed}" />
                         <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE74D;" Content="Очистить" Command="{Binding ClearCacheCommand}" />
+                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding NextAhead}" AutomationProperties.Name="Скачивать следующее видео заранее">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource Row}" Text="Скачивать следующее видео заранее" />
+                                <TextBlock Style="{StaticResource Small}" Text="Пока вы смотрите одно видео, следующее уже скачивается, и листать можно без ожидания." />
+                            </StackPanel>
+                        </CheckBox>
+                        <Border Style="{StaticResource Gap}" Margin="0,8" />
+                        <TextBlock Style="{StaticResource Section}" Text="Открытые видео" />
+                        <TextBlock Style="{StaticResource Small}" Margin="24,0,24,4" Text="Видео, которым вы доверяете, лежат обычными файлами в этой папке:" />
+                        <TextBlock Style="{StaticResource Body}" Margin="24,0,24,4" Text="{Binding TrustedRoot}" />
+                        <TextBlock Style="{StaticResource Small}" Margin="24,0,24,6" Text="{Binding TrustedUsed}" />
+                        <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE8B7;" Content="Выбрать другое место" Command="{Binding ChooseTrustedRootCommand}" />
+                        <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE838;" Content="Открыть папку" Command="{Binding OpenTrustedCommand}" Visibility="{Binding HasTrusted, Converter={StaticResource Visible}}" />
+                        <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE74D;" Content="Удалить открытые видео" Command="{Binding EraseTrustedCommand}" Visibility="{Binding HasTrusted, Converter={StaticResource Visible}}" />
+                        <TextBlock Style="{StaticResource BoxError}" Margin="24,4,24,8" Text="{Binding TrustedError}" Visibility="{Binding TrustedError, Converter={StaticResource Visible}}" />
                         <Border Style="{StaticResource Gap}" Margin="0,8" />
                         <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xE838;" Content="Папки на компьютере" Command="{Binding OpenFoldersCommand}" />
                         <Button Style="{StaticResource PageRow}" ui:Look.Glyph="&#xEA18;" Content="Страховка от удаления" Command="{Binding OpenInsuranceCommand}" />

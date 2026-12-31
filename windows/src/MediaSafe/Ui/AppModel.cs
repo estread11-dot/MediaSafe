@@ -21,6 +21,9 @@ public sealed partial class AppModel : ObservableObject
     /// <summary>Окошки лежат стопкой: вопрос поверх настроек не закрывает сами настройки.</summary>
     private readonly List<DialogModel> dialogs = [];
 
+    /// <summary>Вопрос перед закрытием.</summary>
+    private QuestionModel? goodbye;
+
     /// <summary>Что из выбранного не попало в архив. Окошко висит, пока его не закроет сам пользователь.</summary>
     private NoteModel? report;
 
@@ -52,6 +55,8 @@ public sealed partial class AppModel : ObservableObject
         });
         timer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => Tick(), dispatcher);
         ShowScreen();
+        // Стереть открытое можно и без пароля, поэтому спрашиваем раньше, чем его введут.
+        if (engine.Trusted.WasLeft) Ask(TrustBoxes.Left(engine));
         timer.Start();
     }
 
@@ -184,7 +189,9 @@ public sealed partial class AppModel : ObservableObject
         {
             var limit = engine.Options.Current.LockAfterMinutes;
             // Пока идёт видео или музыка, человек на месте, хоть и не трогает мышь. Но запись могла и застрять без связи.
-            if ((Shell?.Viewer?.Player is { IsMoving: true } || Shell?.Music?.Player is { IsMoving: true }) && now - handled < LongestPlaying || Dialog is SavingModel { IsWorking: true }) touched = now;
+            // Открытые видео тоже ждут конца: запертый архив их не расшифрует.
+            var isHeld = Shell?.Viewer?.Player is { IsMoving: true } || Shell?.Music?.Player is { IsMoving: true } || engine.Trusted.View is { Id.Length: > 0, Trouble: null };
+            if (isHeld && now - handled < LongestPlaying || Dialog is SavingModel { IsWorking: true }) touched = now;
             if (limit > 0 && now - touched > TimeSpan.FromMinutes(limit))
             {
                 engine.Lock();
@@ -226,14 +233,33 @@ public sealed partial class AppModel : ObservableObject
         }
     }
 
-    /// <summary>О чём спросить перед закрытием. Пусто, если спрашивать не о чем.</summary>
-    public string Unfinished() => engine.Importer.View is { } import
+    /// <summary>Что ещё не сделано. Пусто, если всё готово.</summary>
+    private string Unfinished() => engine.Importer.View is { } import
         ? $"Ещё не зашифровано: {Words.Files(import.Total - import.Number + 1)}. Программа продолжит, когда вы откроете её снова и введёте пароль. До этого не удаляйте и не переносите исходные файлы."
         : engine.Outbox.Items.Length is > 0 and var left ? $"Ещё не отправлено: {Words.Files(left)}. Они уже зашифрованы и уйдут, когда вы откроете программу снова." : "";
 
-    public void AskToLeave(string text, Action leave) => Ask(new QuestionModel("Закрыть программу?", text, "Закрыть", () =>
+    /// <summary>
+    /// Закрывает программу. Если что-то ещё не отправлено или видео лежат на диске открытыми, сначала спрашивает. Работает
+    /// и при запертом архиве.
+    /// </summary>
+    public void AskToLeave(Action leave)
     {
-        leave();
-        return Task.CompletedTask;
-    }));
+        // Крестик нажали ещё раз, а вопрос уже на экране.
+        if (goodbye is not null && Dialog == goodbye) return;
+        engine.Trusted.Look();
+        var unfinished = Unfinished();
+        if (engine.Trusted.OnDisk.Count > 0) goodbye = TrustBoxes.Leave(engine, unfinished, leave);
+        else if (unfinished.Length > 0) goodbye = new QuestionModel("Закрыть программу?", unfinished, "Закрыть", () =>
+        {
+            leave();
+            return Task.CompletedTask;
+        });
+        else
+        {
+            leave();
+            return;
+        }
+        goodbye.Closed += () => goodbye = null;
+        Ask(goodbye);
+    }
 }

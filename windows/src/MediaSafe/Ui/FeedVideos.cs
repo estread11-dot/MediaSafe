@@ -86,7 +86,7 @@ public sealed class FeedVideos(Engine engine)
         foreach (var old in playing.Where(player => !wanted.Contains(player.Item)).ToList()) Close(old);
         foreach (var item in wanted.Where(item => item.Mini is null))
         {
-            var player = new MiniPlayer(this, item, engine.Originals.Open(item.ChatId, item.Card), places.GetValueOrDefault(item.Id), engine.Options.Current.Volume);
+            var player = new MiniPlayer(this, item, engine.Play(item.ChatId, item.Card), places.GetValueOrDefault(item.Id), engine.Options.Current.Volume);
             playing.Add(player);
             item.Mini = player;
         }
@@ -114,7 +114,7 @@ public sealed class FeedVideos(Engine engine)
     public void Remember(ItemModel item, TimeSpan place) => places[item.Id] = place;
 
     private bool Fits(ItemModel item) => engine.Options.Current.FeedVideo == FeedVideo.Small && item.Card.Type == ItemType.Video && !item.IsVeiled && item.State != ItemState.Missing && !refused.Contains(item.Id)
-        && (item.Card.Size <= Largest || item.Mini is not null || engine.Originals.IsHere(item.Card));
+        && (item.Card.Size <= Largest || item.Mini is not null || item.Trust == Trust.Open || engine.Originals.IsHere(item.Card));
 
     internal void Refuse(MiniPlayer player)
     {

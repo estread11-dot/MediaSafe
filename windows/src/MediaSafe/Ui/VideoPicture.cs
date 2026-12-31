@@ -12,8 +12,15 @@ public sealed class VideoPicture : FrameworkElement
     public static readonly DependencyProperty PlayerProperty = DependencyProperty.Register(nameof(Player), typeof(Playback), typeof(VideoPicture),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, (place, change) => ((VideoPicture)place).OnPlayer((Playback?)change.OldValue, (Playback?)change.NewValue)));
 
+    public static readonly DependencyProperty CoversProperty = DependencyProperty.Register(nameof(Covers), typeof(bool), typeof(VideoPicture),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+
     /// <summary>Закрывать всё место, обрезая лишнее, как миниатюра. Иначе видео видно целиком, а вокруг него поля.</summary>
-    public bool Covers { get; set; }
+    public bool Covers
+    {
+        get => (bool)GetValue(CoversProperty);
+        set => SetValue(CoversProperty, value);
+    }
 
     private WriteableBitmap? frame;
     private int waiting;

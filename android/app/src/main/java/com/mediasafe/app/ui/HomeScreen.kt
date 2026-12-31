@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +75,7 @@ import com.mediasafe.app.telegram.SignIn
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.DocName
 import com.mediasafe.app.work.UploadView
+import com.mediasafe.app.work.WaitsWifiException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,6 +88,8 @@ fun HomeScreen(model: AppModel, archives: List<Archive>) {
     val places by engine.places.collectAsStateWithLifecycle()
     val reserves by engine.reserve.views.collectAsStateWithLifecycle()
     val waiting = rememberWaiting(model)
+    val found by model.app.updates.found.collectAsStateWithLifecycle()
+    val release = found
     val section = if (model.section in options.hiddenSections) Section.ALL else model.section
     val rows by produceState<List<PlaceRow>?>(null, archives, section, waiting) { value = withContext(Dispatchers.Default) { Places.lay(archives, section, waiting) } }
     val totals by produceState(emptyMap<Section, Int>(), archives) { value = withContext(Dispatchers.Default) { Places.totals(archives) } }
@@ -99,8 +104,9 @@ fun HomeScreen(model: AppModel, archives: List<Archive>) {
             }
             StatusStrip(model, Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
             MusicStrip(model, Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
-            if (!model.search.isNullOrBlank()) return@Column ShelfItems(model, archives, null, null, Section.ALL, PaddingValues(bottom = lowEdge()), Modifier.weight(1f))
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 110.dp)) {
+            if (!model.search.isNullOrBlank()) return@Column FeedList(model, archives, null, null, Section.ALL, PaddingValues(bottom = lowEdge()), Modifier.weight(1f))
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), model.chatsPlace, PaddingValues(bottom = 110.dp)) {
+                if (release != null) item { Tip("Вышла версия ${release.number}", "Нажмите, чтобы посмотреть, что нового, и обновить") { model.ask(Dialog.Update(release)) } }
                 if (!options.keySaved) item { Tip("Сохраните ключ восстановления", "Без него и без пароля архив не открыть") { model.ask(Dialog.Recovery) } }
                 val risky = archives.any { it.isComplete && (it.reserveId == 0L || reserves[it.chatId]?.isLost == true) && !(places.containsKey(it.chatId) && places[it.chatId] == null) }
                 if (options.keySaved && !options.noInsurance && risky) item {
@@ -184,16 +190,21 @@ private fun SectionTabs(model: AppModel, chosen: Section, hidden: Set<Section>, 
 }
 
 @Composable
-fun PillTab(text: String, chosen: Boolean, label: String = text, count: Int = 0, face: (@Composable () -> Unit)? = null, onClick: () -> Unit) = Row(
-    Modifier.clip(CircleShape).background(if (chosen) skin.accent.copy(alpha = 0.16f) else Color.Transparent).clickable(role = Role.Tab, onClick = onClick).semantics {
-        selected = chosen
-        contentDescription = label
-    }.heightIn(min = 36.dp).padding(horizontal = 13.dp),
-    Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
-) {
-    face?.invoke()
-    Text(text, color = if (chosen) skin.link else skin.sub, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    if (count > 0) Badge(count, if (chosen) skin.accent else skin.lift.copy(alpha = 0.55f))
+fun PillTab(text: String, chosen: Boolean, label: String = text, count: Int = 0, face: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+    // Выбранная вкладка видна целиком, даже если плашка длиннее экрана.
+    val view = remember { BringIntoViewRequester() }
+    LaunchedEffect(chosen) { if (chosen) view.bringIntoView() }
+    Row(
+        Modifier.bringIntoViewRequester(view).clip(CircleShape).background(if (chosen) skin.accent.copy(alpha = 0.16f) else Color.Transparent).clickable(role = Role.Tab, onClick = onClick).semantics {
+            selected = chosen
+            contentDescription = label
+        }.heightIn(min = 36.dp).padding(horizontal = 13.dp),
+        Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+    ) {
+        face?.invoke()
+        Text(text, color = if (chosen) skin.link else skin.sub, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (count > 0) Badge(count, if (chosen) skin.accent else skin.lift.copy(alpha = 0.55f))
+    }
 }
 
 /** Число в кружке. */
@@ -260,6 +271,10 @@ private fun PlaceLine(model: AppModel, archive: Archive, row: PlaceRow, section:
         }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text("Сведения") }, { menu = false; model.open(Screen.Info(row.chatId, row.category)) })
+            val opened by model.engine.trusted.state.collectAsStateWithLifecycle()
+            val trust = remember(archive, row.category, opened) { TrustCount.of(archive, row.category, opened) }
+            if (trust.fresh > 0) DropdownMenuItem({ Text("Доверять всем видео") }, { menu = false; model.trustAll(row.chatId, row.category) })
+            if (trust.opened > 0) DropdownMenuItem({ Text("Удалить открытые видео (${trust.opened})") }, { menu = false; model.eraseOpened(row.chatId, row.category) })
             if (row.category == null) {
                 DropdownMenuItem({ Text("Новая категория") }, { menu = false; model.askForCategory(row.chatId) })
                 DropdownMenuItem({ Text("Убрать из приложения") }, { menu = false; model.askToRemoveGroup(row.chatId, row.title) })
@@ -323,6 +338,7 @@ fun StatusStrip(model: AppModel, modifier: Modifier = Modifier) {
     val places by engine.places.collectAsStateWithLifecycle()
     val archives by engine.catalog.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val trust by engine.trusted.view.collectAsStateWithLifecycle()
 
     fun nameOf(id: String): String {
         val shipment = outbox.firstOrNull { it.id == id } ?: return ""
@@ -355,6 +371,12 @@ fun StatusStrip(model: AppModel, modifier: Modifier = Modifier) {
                 else -> ""
             }, 0f,
         )
+        trust.trouble is WaitsWifiException -> Triple("Открытые видео ждут Wi-Fi", "Осталось ${trust.left}", 0f)
+        trust.trouble != null -> Triple("Видео пока не открыть", Messages.of(trust.trouble!!), 0f)
+        trust.left > 0 -> Triple(
+            if (trust.left == 1) "Сохраняю открытое видео" else "Сохраняю открытые видео",
+            listOfNotNull(engine.trusted.state.value[trust.id]?.let { Words.size(it.size) }, "осталось ${trust.left}".takeIf { trust.left > 1 }).joinToString(", "), trust.fraction,
+        )
         sync.busy && sync.left > 3 -> Triple("Читаю каталог", "осталось ${sync.left}", 0f)
         // Снял и вышел из камеры, не нажав «Отправить»: без напоминания человек думает, что всё ушло.
         drafts.isNotEmpty() -> Triple("Снято, но не отправлено: ${drafts.size}", "Лежит в камере", 0f)
@@ -373,6 +395,9 @@ fun StatusStrip(model: AppModel, modifier: Modifier = Modifier) {
                 stuck && doing?.waiting != true -> TextAction("Ещё раз") { scope.launch { model.app.settleRecordings() } }
                 doing != null -> TextAction("Отменить") { engine.importer.cancel() }
                 refused.isNotEmpty() -> TextAction("Ещё раз") { engine.uploader.retry() }
+                outbox.isEmpty() && trust.trouble is WaitsWifiException -> TextAction("Скачать сейчас") { engine.trusted.goMobile() }
+                outbox.isEmpty() && trust.trouble != null -> TextAction("Ещё раз") { engine.trusted.retry() }
+                outbox.isEmpty() && trust.left > 0 -> TextAction("Отменить") { scope.launch { engine.trusted.forget { !it.ready } } }
                 outbox.isEmpty() && drafts.isNotEmpty() -> TextAction("Открыть") { model.open(Screen.Camera) }
             }
         }

@@ -94,6 +94,9 @@ public partial class MainWindow
             case Key.Escape when shell.IsSearching:
                 shell.Search = "";
                 return true;
+            case Key.Escape when shell.Gallery.IsOpen:
+                shell.CloseGallery();
+                return true;
             default:
                 return false;
         }

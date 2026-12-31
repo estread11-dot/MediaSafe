@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using MediaSafe.Crypto;
@@ -53,6 +55,34 @@ public sealed class PlainProbe : IMediaProbe
     });
 }
 
+/// <summary>Страница выпусков на GitHub. Пока на неё ничего не выложили, отвечает, что её нет.</summary>
+public sealed class FakeWeb : HttpMessageHandler
+{
+    private readonly ECDsa signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+    public string Key => Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo());
+    public Dictionary<string, byte[]> Pages { get; } = [];
+    public List<string> Asked { get; } = [];
+    public bool IsOnline { get; set; } = true;
+
+    /// <summary>Выкладывает выпуск: описание с подписью и сам установщик.</summary>
+    public void Publish(string version, byte[] setup, string file = "MediaSafe-Setup.exe", params string[] notes)
+    {
+        var release = JsonSerializer.SerializeToUtf8Bytes(new { version, date = "2027-01-02", notes, windows = new { file, size = setup.Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(setup)) }, android = new { file = "MediaSafe.apk", size = 1, sha256 = "00", code = 5 } });
+        Post(release, signer.SignData(release, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+        Pages[$"{Updates.Page}/download/v{version}/{file}"] = setup;
+    }
+
+    public void Post(byte[] release, byte[] signature) => Pages[$"{Updates.Page}/latest/download/update.json"] = JsonSerializer.SerializeToUtf8Bytes(new { release, signature });
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken stop)
+    {
+        lock (Asked) Asked.Add(request.RequestUri!.ToString());
+        if (!IsOnline) throw new HttpRequestException("Нет сети");
+        return Task.FromResult(Pages.TryGetValue(request.RequestUri!.ToString(), out var page) ? new HttpResponseMessage { Content = new ByteArrayContent(page) } : new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+}
+
 /// <summary>Устройство с программой: своя папка, а сервер общий.</summary>
 public sealed class Device : IAsyncDisposable
 {
@@ -72,6 +102,9 @@ public sealed class Device : IAsyncDisposable
     public FakeTdlib Td { get; private set; } = null!;
     public Engine Engine { get; private set; } = null!;
 
+    /// <summary>Страница выпусков. В настоящую сеть проверки не ходят.</summary>
+    public FakeWeb Web { get; init; } = new();
+
     /// <summary>Чем узнавать, что за файл. Обычно проверкам хватает расширения, но для картинок на экране нужен настоящий.</summary>
     public IMediaProbe Probe { get; init; } = new PlainProbe();
 
@@ -79,7 +112,7 @@ public sealed class Device : IAsyncDisposable
     {
         Td = new FakeTdlib(Cloud, new OfficialScheme());
         started.Add(Td);
-        Engine = new Engine(new AppPaths(Folder), Td, Probe, new ReversingCipher(), time, partSize, cost: new PasswordCost(8 * 1024, 1, 1));
+        Engine = new Engine(new AppPaths(Folder), Td, Probe, new ReversingCipher(), time, partSize, cost: new PasswordCost(8 * 1024, 1, 1), updates: options => new Updates(Path.Combine(Folder, "update"), options, time, Web, new Version(1, 6), Web.Key));
         Engine.Secrets.Update(known => known with { ApiId = 1, ApiHash = "a" });
         Engine.Start();
         await Engine.Account.State.When(state => state is SignIn.Ready).WaitAsync(TimeSpan.FromSeconds(10));
@@ -164,6 +197,24 @@ public abstract class LabTests : IAsyncLifetime
         device.Engine.Keys.Create(Device.Password);
         await device.Connect(chat);
         return (device, chat);
+    }
+
+    /// <summary>Программа работает, и файл может быть занят или уже исчезнуть. Занятый надо дождаться, а не пропустить.</summary>
+    private protected static byte[] Contents(string file)
+    {
+        for (var attempt = 0; ; attempt++)
+            try
+            {
+                return File.ReadAllBytes(file);
+            }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return [];
+            }
+            catch (IOException) when (attempt < 100)
+            {
+                Thread.Sleep(20);
+            }
     }
 
     /// <summary>Файл с узнаваемым содержимым: по нему видно, если на диск или на сервер попало что-то открытое.</summary>

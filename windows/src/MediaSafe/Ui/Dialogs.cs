@@ -60,12 +60,20 @@ public abstract partial class DialogModel : ObservableObject
     }
 }
 
-/// <summary>Вопрос с двумя кнопками.</summary>
-public sealed partial class QuestionModel(string title, string text, string accept, Func<Task> work, bool dangerous = false) : DialogModel
+/// <summary>Вопрос с двумя кнопками, а иногда с тремя.</summary>
+/// <param name="title">Сам вопрос.</param>
+/// <param name="text">Пояснение.</param>
+/// <param name="accept">Надпись на главной кнопке.</param>
+/// <param name="work">Что она делает.</param>
+/// <param name="dangerous">Вернуть сделанное будет нельзя: кнопка красная.</param>
+/// <param name="other">Второй ответ. Пусто, если его нет.</param>
+/// <param name="otherWork">Что он делает.</param>
+public sealed partial class QuestionModel(string title, string text, string accept, Func<Task> work, bool dangerous = false, string other = "", Func<Task>? otherWork = null) : DialogModel
 {
     public string Title { get; } = title;
     public string Text { get; } = text;
     public string Accept { get; } = accept;
+    public string Other { get; } = other;
     public bool IsDangerous { get; } = dangerous;
     public bool IsCalm => !IsDangerous;
 
@@ -73,6 +81,12 @@ public sealed partial class QuestionModel(string title, string text, string acce
     private async Task Agree()
     {
         if (await Try(work)) Close();
+    }
+
+    [RelayCommand]
+    private async Task Decide()
+    {
+        if (otherWork is not null && await Try(otherWork)) Close();
     }
 }
 

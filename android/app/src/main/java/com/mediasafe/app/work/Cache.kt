@@ -44,6 +44,10 @@ class Cache(private val folder: File, private val limit: () -> Long) {
     @Synchronized
     fun has(name: DocName, length: Long): Boolean = wholeOf(name).length() == length || (0..(length - 1) / Sealed.SEGMENT).all { partOf(name, it.toInt()).exists() }
 
+    /** Лежит ли здесь один этот кусок. */
+    @Synchronized
+    fun hasPart(name: DocName, segment: Int): Boolean = partOf(name, segment).exists() || wholeOf(name).exists()
+
     /** Небольшой файл целиком: так хранятся карточки. */
     fun read(name: DocName): ByteArray? = read(name, 0)
 

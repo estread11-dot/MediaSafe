@@ -259,12 +259,16 @@ class Depot(private val td: TdClient, private val account: Account, private val 
         lineOf(chatId, messageId).users.incrementAndGet()
     }
 
-    /** Читает кусок файла прямо из Telegram, не скачивая остальное. */
-    suspend fun read(chatId: Long, messageId: Long, offset: Long, count: Int): ByteArray = lineOf(chatId, messageId).turn.withLock {
+    /**
+     * Читает кусок файла прямо из Telegram, не скачивая остальное.
+     *
+     * @param quiet про запас: всё, что нужно сейчас, скачивается раньше.
+     */
+    suspend fun read(chatId: Long, messageId: Long, offset: Long, count: Int, quiet: Boolean = false): ByteArray = lineOf(chatId, messageId).turn.withLock {
         val file = fileIn(chatId, messageId)
         td.call("downloadFile") {
             put("file_id", file.id)
-            put("priority", 16)
+            put("priority", if (quiet) 1 else 16)
             put("offset", offset)
             put("limit", count)
             put("synchronous", true)

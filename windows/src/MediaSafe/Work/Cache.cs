@@ -61,6 +61,12 @@ public sealed class Cache(string folder, Func<long> limit)
                 || Enumerable.Range(0, (int)((length + SealedFormat.Segment - 1) / SealedFormat.Segment)).All(segment => File.Exists(PartPath(name, segment)));
     }
 
+    /// <summary>Лежит ли здесь один этот кусок.</summary>
+    public bool Has(DocName name, int segment)
+    {
+        lock (gate) return File.Exists(PartPath(name, segment)) || File.Exists(WholePath(name));
+    }
+
     public void Write(DocName name, int segment, ReadOnlySpan<byte> data) => Keep(PartPath(name, segment), data);
 
     /// <summary>Небольшой файл целиком: так хранятся карточки.</summary>

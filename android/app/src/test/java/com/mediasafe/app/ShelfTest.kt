@@ -1,32 +1,34 @@
 package com.mediasafe.app
 
-import com.mediasafe.app.storage.Options
 import com.mediasafe.app.storage.Section
 import com.mediasafe.app.storage.SortBy
+import com.mediasafe.app.ui.Contents
 import com.mediasafe.app.ui.Feed
 import com.mediasafe.app.ui.FeedRow
+import com.mediasafe.app.ui.InfoTab
 import com.mediasafe.app.ui.Line
 import com.mediasafe.app.ui.Mosaic
 import com.mediasafe.app.ui.Places
 import com.mediasafe.app.ui.Seen
-import com.mediasafe.app.ui.ShelfRow
 import com.mediasafe.app.ui.Shelves
 import com.mediasafe.app.ui.Tile
 import com.mediasafe.app.ui.Words
 import com.mediasafe.app.ui.count
+import com.mediasafe.app.vault.Addresses
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.CategoryCard
 import com.mediasafe.app.vault.Held
 import com.mediasafe.app.vault.ItemCard
 import com.mediasafe.app.vault.ItemType
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.YearMonth
 import java.time.ZoneId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
 
 class ShelfTest {
     private val today = LocalDate.of(2026, 12, 26)
@@ -42,20 +44,53 @@ class ShelfTest {
         },
     )
 
-    private fun names(search: String = "", category: String? = null, options: Options = Options()) =
-        Shelves.lay(listOf(archive), -1, category, search, options, today = today).filterIsInstance<ShelfRow.Item>().joinToString { it.tile.item.name }
+    private fun names(search: String) = Shelves.find(listOf(archive), -1, null, search, today = today).sortedByDescending { it.item.created.toInstant() }.joinToString { it.item.name }
 
-    private fun headings(options: Options) = Shelves.lay(listOf(archive), null, null, "", options, today = today).filterIsInstance<ShelfRow.Heading>().map { it.text }
+    private fun shown(contents: Contents, tab: InfoTab) = contents.of(tab).joinToString { it.item.name }
 
     @Test
-    fun `порядок и заголовки`() {
-        assertEquals("Лиса 10.jpg, Лиса 9.jpg, Прыжок.mp4, Пёс.jpg, Записка.txt", names())
-        assertEquals(listOf("Декабрь", "Ноябрь", "Май 2025", "Январь 2024"), headings(Options()))
-        assertEquals("Записка.txt, Лиса 9.jpg, Лиса 10.jpg, Пёс.jpg, Прыжок.mp4", names(options = Options(sort = SortBy.NAME)))
-        assertEquals("Записка.txt, Лиса 10.jpg, Пёс.jpg, Лиса 9.jpg, Прыжок.mp4", names(options = Options(sort = SortBy.SIZE, sortBackwards = true)))
-        assertEquals(listOf("Фото", "Видео", "Файл"), headings(Options(sort = SortBy.TYPE)))
-        assertEquals("Записка.txt", names(category = ""))
-        assertEquals("Пёс.jpg", names(category = "псы"))
+    fun `вкладки сведений такие же, как в профиле Telegram`() {
+        fun contents(category: String? = null, sort: SortBy = SortBy.DATE, backwards: Boolean = false) = Contents.of(archive, category, sort, backwards)
+        // Фото и видео вместе, и видны только те вкладки, в которых что-то есть.
+        val whole = contents()
+        assertEquals(listOf(InfoTab.MEDIA, InfoTab.FILES), whole.tabs)
+        assertEquals("Лиса 10.jpg, Лиса 9.jpg, Прыжок.mp4, Пёс.jpg", shown(whole, InfoTab.MEDIA))
+        assertEquals(listOf("3 фотографии, 1 видео", "1 файл"), whole.tabs.map(whole::words))
+        assertEquals("Лиса 9.jpg, Прыжок.mp4, Пёс.jpg, Лиса 10.jpg", shown(contents(sort = SortBy.NAME), InfoTab.MEDIA))
+        assertEquals("Лиса 10.jpg, Пёс.jpg, Лиса 9.jpg, Прыжок.mp4", shown(contents(sort = SortBy.SIZE, backwards = true), InfoTab.MEDIA))
+        assertEquals("Пёс.jpg", shown(contents("псы"), InfoTab.MEDIA))
+        assertEquals("1 фотография", contents("псы").words(InfoTab.MEDIA))
+        assertEquals(listOf(InfoTab.FILES), contents("").tabs)
+
+        // Ссылки собираются и из сообщений, и из подписей: по строке на каждую.
+        fun note(id: String, text: String, category: String = "") = ItemCard(id, at = day("2026-12-26"), name = ItemCard.NOTE_NAME, mime = ItemCard.NOTE_MIME, created = day("2026-12-26"), category = category, comment = text)
+        val linked = Contents.of(archive.with(note("а", "vk.com/example и youtube.com/@EXAMPLE"), "а").with(note("б", "https://example.org/fox", "лисы"), "б"), null, SortBy.DATE, false)
+        assertEquals(listOf(InfoTab.MEDIA, InfoTab.FILES, InfoTab.LINKS, InfoTab.NOTES), linked.tabs)
+        assertEquals(listOf("vk.com", "youtube.com", "example.org"), linked.links.map { it.address.host })
+        assertEquals(listOf("vk.com/example и youtube.com/@EXAMPLE", "vk.com/example и youtube.com/@EXAMPLE", ""), linked.links.map { it.around })
+        assertEquals(listOf("3 ссылки", "2 сообщения"), listOf(InfoTab.LINKS, InfoTab.NOTES).map(linked::words))
+        assertEquals(3, linked.links.map { it.key }.distinct().size)
+    }
+
+    @Test
+    fun `ссылки узнаются так же, как на компьютере`() {
+        for ((text, urls) in listOf(
+            "https://t.me/example" to listOf("https://t.me/example"),
+            "Канал о птицах! youtube.com/@EXAMPLE vk.com/example_channel" to listOf("https://youtube.com/@EXAMPLE", "https://vk.com/example_channel"),
+            "Смотри (https://ru.wikipedia.org/wiki/Лиса_(животное))." to listOf("https://ru.wikipedia.org/wiki/Лиса_(животное)"),
+            "Сайт: http://example.org/a?b=1&c=2#d, а ещё www.example.com!" to listOf("http://example.org/a?b=1&c=2#d", "https://www.example.com"),
+            "«https://example.com/путь»" to listOf("https://example.com/путь"),
+            "Правительство.рф" to listOf("https://Правительство.рф"),
+            "https://192.168.0.1/admin" to listOf("https://192.168.0.1/admin"),
+            "Пишите на fox@example.com" to emptyList(), "Лиса спит.Река течёт" to emptyList(), "Видео.mp4 и Маршрут.pdf" to emptyList(),
+            "Версия 1.5.2 вышла 30.12.2026, 3.14" to emptyList(), "Обычный текст" to emptyList(), "https://" to emptyList(), "" to emptyList(),
+        )) {
+            val found = Addresses.find(text)
+            assertEquals("«$text»", urls, found.map { it.url })
+            found.forEach { assertTrue(it.url.endsWith(text.substring(it.start, it.end))) }
+        }
+        assertEquals("example.com", Addresses.find("www.example.com/a").single().host)
+        assertEquals(emptyList<Any>(), Addresses.find("слово-".repeat(3000) + ". " + "a".repeat(20_000) + "." + "b".repeat(20_000)))
     }
 
     @Test
@@ -154,10 +189,9 @@ class ShelfTest {
             }
             assertEquals(layout.height, layout.places.maxOf { it.y + it.height }, 0.01f)
         }
-        // Одиночный снимок виден целиком, но панорама и узкий скриншот не ломают ленту.
-        assertEquals(Mosaic.Place(0f, 0f, 300f, 225f), Mosaic.lay(listOf(4 / 3f), 300f).places.single())
-        assertEquals(300f to 405f, Mosaic.lay(listOf(0.5f), 300f).let { maxOf(it.width, 300f) to it.height })
-        assertEquals(90f, Mosaic.lay(listOf(10f), 300f).height)
+        // Одиночные снимки все одной ширины. Высокий не выше полутора ширин, а панорама не превращается в полоску.
+        for ((ratio, height) in listOf(16 / 9f to 169f, 4 / 3f to 225f, 1f to 300f, 3 / 4f to 400f, 9 / 16f to 405f, 0.2f to 405f, 10f to 90f))
+            assertEquals(Mosaic.Place(0f, 0f, 300f, height), Mosaic.lay(listOf(ratio), 300f).places.single())
     }
 
     @Test

@@ -44,6 +44,7 @@ object Words {
     fun videos(number: Int) = "$number видео"
     fun songs(number: Int) = count(number, "аудиофайл", "аудиофайла", "аудиофайлов")
     fun notes(number: Int) = count(number, "сообщение", "сообщения", "сообщений")
+    fun links(number: Int) = count(number, "ссылка", "ссылки", "ссылок")
 
     /** Номер телефона, как его пишут: «+7 999 000 00 01». Чужие номера, где группы другие, пишутся подряд. */
     fun phone(digits: String): String = Regex("7(\\d{3})(\\d{3})(\\d{2})(\\d{2})").matchEntire(digits)?.destructured?.let { (code, a, b, c) -> "+7 $code $a $b $c" } ?: "+$digits"

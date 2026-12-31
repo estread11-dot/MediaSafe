@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
@@ -21,8 +20,6 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     /// <summary>Быстрее этого человек перемен не замечает, и беречь силы незачем.</summary>
     private static readonly TimeSpan Quick = TimeSpan.FromMilliseconds(30);
 
-    private static readonly StringComparer ByName = StringComparer.Create(CultureInfo.GetCultureInfo("ru-RU"), CompareOptions.IgnoreCase | CompareOptions.NumericOrdering);
-
     private readonly Engine engine;
     private readonly Themes themes;
     private readonly Action<DialogModel> ask;
@@ -36,9 +33,14 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     private readonly Dictionary<(long, string), string> drafts = [];
     private readonly CancellationTokenSource closing = new();
 
-    private (int Catalog, int Places, string Search, Options Options, PlaceRow? Place, Section Section, int Columns, DateTime Today, int Reserve) seen;
-    private (int Catalog, int Outbox, int Troubles, IReadOnlyList<ItemModel> Shown) states;
+    private (int Catalog, int Places, string Search, Options Options, PlaceRow? Place, Section Section, Section Gallery, DateTime Today, int Reserve, int Trusted) seen;
+    private (int Catalog, int Outbox, int Troubles, IReadOnlyList<ItemModel> Shown, IReadOnlyList<ItemModel> Gallery) states;
     private (int Outbox, int Catalog, int Places, Section Section) badges = (-1, 0, 0, Section.All);
+
+    private (int Version, IReadOnlyList<ItemModel> Shown, IReadOnlyList<ItemModel> Gallery) trusts;
+
+    /// <summary>Видео, которое сейчас скачивается в открытый файл.</summary>
+    private ItemModel? opening;
 
     /// <summary>О ключе напомним в следующий раз: сейчас попросили не мешать.</summary>
     private bool isKeyLater;
@@ -49,8 +51,6 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     /// <summary>Материалы на экране, которые ещё не отправлены.</summary>
     private readonly List<(ItemModel Item, Shipment Shipment)> leaving = [];
     private IReadOnlyList<ItemModel> shown = [];
-    private int columns = 4;
-    private double pictureHeight = 130;
 
     [ObservableProperty] private PlaceRow? place;
 
@@ -59,6 +59,9 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
 
     /// <summary>Что набрано в строке внизу.</summary>
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasTyped))] private string typed = "";
+
+    /// <summary>Вышла новая версия: под списком чатов появляется кнопка, как в Telegram.</summary>
+    [ObservableProperty] private bool hasUpdate;
 
     /// <summary>Важное напоминание: стоит там же, где в Telegram закреплённое сообщение. Null, если напоминать не о чем.</summary>
     [ObservableProperty] private Tip? tip;
@@ -122,21 +125,19 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     /// <summary>Сведения о выбранной группе или категории.</summary>
     public InfoModel Info { get; } = new();
 
-    /// <summary>Лента. Видна, если не выбран другой вид и ничего не ищут.</summary>
+    /// <summary>Галерея на месте сведений.</summary>
+    public GalleryModel Gallery { get; } = new();
+
+    /// <summary>Лента. Видна, пока ничего не ищут.</summary>
     public FeedModel Feed { get; } = new();
 
-    /// <summary>Галерея и список: заголовки, плитки по несколько штук или строки.</summary>
+    /// <summary>Найденное: строки, а над ними месяцы. Список удобнее ленты, в нём видны названия.</summary>
     public ObservableCollection<object> Rows { get; } = new LongList<object>();
 
     public bool IsSearching => Search.Trim().Length > 0;
     public bool IsPicking => Picked > 0;
     public string PickedText => $"Выбрано: {Picked}";
-    public ShelfView View => engine.Options.Current.View;
-
-    /// <summary>Найденное удобнее смотреть списком: в нём видны названия.</summary>
-    private ShelfView Shown => IsSearching && View == ShelfView.Feed ? ShelfView.List : View;
-
-    public bool IsFeed => Shown == ShelfView.Feed;
+    public bool IsFeed => !IsSearching;
     public bool HasTyped => Typed.Trim().Length > 0;
 
     /// <summary>Снимки, добавленные вместе, собраны в альбомы. Иначе каждый идёт отдельным сообщением, как в каналах Telegram.</summary>
@@ -156,12 +157,25 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         get => engine.Options.Current.ShowInfo;
         set
         {
+            if (!value) CloseGallery();
             engine.Options.Update(options => options with { ShowInfo = value });
             Refresh();
         }
     }
-    public SortBy Sort => engine.Options.Current.Sort;
-    public bool SortBackwards => engine.Options.Current.SortBackwards;
+
+    /// <summary>Порядок в галерее.</summary>
+    public SortBy Sort => engine.Options.Current.Sort is SortBy.Type ? SortBy.Date : engine.Options.Current.Sort;
+
+    /// <summary>Фото и видео в галерее идут строками.</summary>
+    public bool GalleryAsList
+    {
+        get => engine.Options.Current.GalleryAsList;
+        set
+        {
+            engine.Options.Update(options => options with { GalleryAsList = value });
+            Refresh();
+        }
+    }
     public bool NeedsKeySaved => !engine.Options.Current.KeySaved;
 
     /// <summary>Есть группа без запасной: случайно удалённое в ней не вернуть.</summary>
@@ -204,18 +218,22 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         Refresh();
     }
 
-    /// <summary>Ширина места под плитки: от неё зависит, сколько их в ряду.</summary>
+    /// <summary>Ширина ленты: от неё зависит размер картинок.</summary>
     public void Fit(double width)
     {
-        const double wanted = 186, gap = 18;
-        if (width <= 0) return;
-        var fits = Math.Max(2, (int)Math.Round(width / wanted));
-        var height = Math.Round((width / fits - gap) * 0.75);
-        var isOther = fits != columns || Math.Abs(height - pictureHeight) >= 1;
-        if (!Feed.Fit(width) && !isOther) return;
-        (columns, pictureHeight) = (fits, height);
-        // Разложить всё заново, хотя сами материалы и настройки прежние.
-        seen.Columns = 0;
+        if (width > 0 && Feed.Fit(width)) LayAgain();
+    }
+
+    /// <summary>Ширина панели справа: от неё зависит, сколько плиток в ряду.</summary>
+    public void FitGallery(double width)
+    {
+        if (width > 0 && Gallery.Fit(width)) LayAgain();
+    }
+
+    /// <summary>Раскладывает всё заново, хотя сами материалы и настройки прежние.</summary>
+    private void LayAgain()
+    {
+        seen.Catalog = -1;
         Refresh();
     }
 
@@ -224,7 +242,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     {
         Status.Refresh(engine.Account.ServerNow);
         Paper = engine.Papers.Current(IsDark);
-        var now = (Catalog: engine.Catalog.Version, Places: engine.PlacesVersion, Search, Options: engine.Options.Current, Place, Section, columns, DateTime.Today, engine.Reserve.Version);
+        var now = (Catalog: engine.Catalog.Version, Places: engine.PlacesVersion, Search, Options: engine.Options.Current, Place, Section, Gallery.Kind, DateTime.Today, engine.Reserve.Version, engine.Trusted.Version);
         // Во время загрузки каталог меняется по много раз в секунду, и в большом архиве окно только и делало бы,
         // что перекладывало плитки.
         if (now != seen && (!calm || laid.Cost < Quick || Stopwatch.GetElapsedTime(laid.At) > laid.Cost * 8))
@@ -234,31 +252,29 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             seen = now;
             RefreshPlaces();
             RefreshItems();
-            seen = seen with { Place = Place };
+            // Прежнее место и галерея в нём могли пропасть вместе с последним материалом.
+            (seen.Place, seen.Gallery) = (Place, Gallery.Kind);
             Viewer?.Refresh(item => engine.Catalog.Find(item.ChatId)?.Items.ContainsKey(item.Id) == true);
             laid = (Stopwatch.GetTimestamp(), Stopwatch.GetElapsedTime(start));
         }
         RefreshBadges();
         RefreshStates();
+        RefreshTrust();
         RefreshTip();
+        HasUpdate = engine.Updates.Found is not null;
         if (Videos.CanResume()) OnPropertyChanged(nameof(Videos));
         OnPropertyChanged(nameof(Account));
         OnPropertyChanged(nameof(AccountInitial));
     }
 
     /// <summary>
-    /// Говорит окну только о том, что и правда поменялось. На смену вида лента отвечает прыжком в самый низ, и открытая
-    /// панель справа не должна сбивать место, на котором человек остановился.
+    /// Говорит окну только о том, что и правда поменялось. На другую группировку лента отвечает прыжком в самый низ, и
+    /// открытая панель справа не должна сбивать место, на котором человек остановился.
     /// </summary>
     private void Announce(Options? before, Options after)
     {
-        if (before?.View != after.View)
-        {
-            OnPropertyChanged(nameof(View));
-            OnPropertyChanged(nameof(IsFeed));
-        }
-        if (before?.Sort != after.Sort) OnPropertyChanged(nameof(Sort));
-        if (before?.SortBackwards != after.SortBackwards) OnPropertyChanged(nameof(SortBackwards));
+        if (before?.Sort != after.Sort || before.SortBackwards != after.SortBackwards) OnPropertyChanged(nameof(Sort));
+        if (before?.GalleryAsList != after.GalleryAsList) OnPropertyChanged(nameof(GalleryAsList));
         if (before?.GroupPictures != after.GroupPictures) OnPropertyChanged(nameof(GroupsPictures));
         if (before?.ShowInfo != after.ShowInfo) OnPropertyChanged(nameof(ShowsInfo));
         OnPropertyChanged(nameof(NeedsKeySaved));
@@ -289,14 +305,21 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             wanted.Add(row);
             var whole = new Tally();
             var parts = new Dictionary<string, Tally>();
+            // Сколько видео в каждой категории и сколько из них лежит открытыми. Раздел на полосе слева здесь ни при чём.
+            var videos = new Dictionary<string, (int All, int Opened)>();
             foreach (var held in archive.Items.Values)
             {
                 var kind = ItemModel.SectionOf(held.Card);
                 totals[(int)Section.All]++;
                 totals[(int)kind]++;
+                var category = archive.CategoryOf(held.Card);
+                if (kind == Section.Videos)
+                {
+                    var (all, opened) = videos.GetValueOrDefault(category);
+                    videos[category] = (all + 1, opened + (engine.Trusted.Find(held.Card.Id) is null ? 0 : 1));
+                }
                 if (Section != Section.All && Section != kind) continue;
                 whole.Take(held);
-                var category = archive.CategoryOf(held.Card);
                 if (!parts.TryGetValue(category, out var part)) parts.Add(category, part = new Tally());
                 part.Take(held);
             }
@@ -308,6 +331,8 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             if (row.IsTrouble) (row.Author, row.Preview, row.Picture) = ("", trouble, null);
             row.IsInsured = archive.ReserveId != 0;
             row.Insurance = InsuranceModel.Describe(row.IsInsured, engine.Reserve.ViewOf(archive.ChatId));
+            row.Opened = videos.Values.Sum(count => count.Opened);
+            row.CanTrust = videos.Values.Any(count => count.All > count.Opened);
 
             foreach (var category in archive.LiveCategories)
                 if (Section == Section.All || parts.ContainsKey(category.Id)) wanted.Add(Row(category.Id, category.Name));
@@ -317,6 +342,8 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             {
                 var place = known.OfType<CategoryRow>().FirstOrDefault(row => row.ChatId == archive.ChatId && row.Id == id) ?? new CategoryRow(archive.ChatId, id);
                 Fill(place, archive, name, id.Length == 0 ? Loose : EmblemOf(archive, id), parts.GetValueOrDefault(id) ?? new Tally());
+                var (all, opened) = videos.GetValueOrDefault(id);
+                (place.Opened, place.CanTrust) = (opened, all > opened);
                 return place;
             }
         }
@@ -449,20 +476,24 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         var words = Words.Plain(Search).Split(' ', StringSplitOptions.RemoveEmptyEntries);
         // «2 января 2027» ищется как день, а не как три слова: двойка есть и в самом 2027.
         var day = Words.ParseDay(Search, today, out var anyYear);
-        var found = new List<ItemModel>();
+        var (found, listed) = (new List<ItemModel>(), new List<ItemModel>());
         var alive = new HashSet<(long, string)>();
         var here = new int[Enum.GetValues<Section>().Length];
         foreach (var archive in engine.Catalog.All)
         {
-            var isHere = words.Length > 0 || Place?.ChatId == archive.ChatId;
             foreach (var held in archive.Items.Values)
             {
                 alive.Add((archive.ChatId, held.Card.Id));
-                if (!isHere) continue;
-                var category = archive.CategoryOf(held.Card);
-                if (words.Length == 0 && Place is CategoryRow row && row.Id != category) continue;
+                var isHere = Place?.ChatId == archive.ChatId && (Place is not CategoryRow row || row.Id == archive.CategoryOf(held.Card));
+                if (!isHere && words.Length == 0) continue;
                 var kind = ItemModel.SectionOf(held.Card);
-                here[(int)kind]++;
+                if (isHere)
+                {
+                    here[(int)kind]++;
+                    var links = held.Card.Comment.Length == 0 ? 0 : ModelOf(archive, held).Links.Count;
+                    here[(int)Section.Links] += links;
+                    if (kind == Gallery.Kind || links > 0 && Gallery.Kind == Section.Links) listed.Add(ModelOf(archive, held));
+                }
                 // Поиск, как и в Telegram, раздела не замечает и ищет везде.
                 if (words.Length == 0 && Section != Section.All && Section != kind) continue;
                 var item = ModelOf(archive, held);
@@ -473,16 +504,19 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         if (IsFeed)
         {
             shown = [.. found.OrderBy(item => item.Added).ThenBy(item => item.Id, StringComparer.Ordinal)];
-            Feed.Show(shown, item => EmblemOf(engine.Catalog.Find(item.ChatId)!, item.Card.Category), GroupsPictures, today);
+            Feed.Show(shown, NameOver, GroupsPictures, today);
             Rows.Clear();
         }
         else
         {
-            shown = Sorted(found);
+            shown = [.. found.OrderByDescending(item => item.Card.Created).ThenBy(item => item.Id, StringComparer.Ordinal)];
             Lay(today);
             Feed.Clear();
         }
-        Picked = shown.Count(item => item.IsPicked);
+        // Галерея остаётся открытой и в другой группе, если там есть что показать.
+        if (listed.Count > 0) Gallery.Show(listed, Place, Sort, engine.Options.Current.SortBackwards, GalleryAsList, today);
+        else if (Gallery.IsOpen) Gallery.Clear();
+        Picked = Reachable.Count(item => item.IsPicked);
 
         var current = Place is null ? null : engine.Catalog.Find(Place.ChatId);
         Title = words.Length > 0 ? "Поиск" : Place?.Title ?? "";
@@ -490,8 +524,15 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         Empty = shown.Count > 0 ? "" : words.Length > 0 ? "Ничего не нашлось" : current is null ? "" : !current.IsComplete ? "Читаю каталог…" : Section != Section.All && here.Any(count => count > 0) ? "В этом разделе здесь пусто" : "Здесь пока пусто.\nНапишите сообщение или перетащите сюда фото, видео\nи любые другие файлы" + (engine.Options.Current.Folders is null ? "." : ",\nили положите их в папку на компьютере.");
         CanAttach = words.Length == 0 && Place is not null;
         // Пока ищут, справа остаётся то, что было выбрано.
-        if (words.Length == 0) Info.Show(Place, current, Place is null ? null : engine.TryPlace(Place.ChatId, out var info) ? info : null, here, About, Section);
+        if (words.Length == 0) Info.Show(Place, current, Place is null ? null : engine.TryPlace(Place.ChatId, out var info) ? info : null, here, About);
     }
+
+    /// <summary>
+    /// Чьё название поставить над сообщением. В группе видно, из какой оно категории, а внутри самой категории это и так
+    /// понятно. Название группы не нужно нигде: оно стоит наверху.
+    /// </summary>
+    private Emblem? NameOver(ItemModel item) =>
+        Place is ArchiveRow && engine.Catalog.Find(item.ChatId) is { } archive && archive.CategoryOf(item.Card) is { Length: > 0 } category ? EmblemOf(archive, category) : null;
 
     private ItemModel ModelOf(Archive archive, Held<ItemCard> held)
     {
@@ -501,61 +542,28 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         return item;
     }
 
-    private List<ItemModel> Sorted(List<ItemModel> found)
-    {
-        IOrderedEnumerable<ItemModel> order = Sort switch
-        {
-            SortBy.Name => found.OrderBy(item => item.Name, ByName),
-            SortBy.Type => found.OrderBy(item => item.Card.Type).ThenByDescending(item => item.Card.Created),
-            SortBy.Size => found.OrderByDescending(item => item.Card.Size),
-            _ => found.OrderByDescending(item => item.Card.Created),
-        };
-        var list = order.ThenBy(item => item.Id, StringComparer.Ordinal).ToList();
-        if (SortBackwards) list.Reverse();
-        return list;
-    }
+    /// <summary>Всё, что сейчас на экране: лента или найденное, а рядом, может быть, галерея.</summary>
+    private IEnumerable<ItemModel> Reachable => Gallery.IsOpen ? shown.Union(Gallery.Items) : shown;
 
-    /// <summary>Раскладывает материалы по рядам. Ряды, которые уже есть на экране, меняют содержимое, а не заменяются: так прокрутка остаётся на месте.</summary>
+    /// <summary>Найденное идёт строками от новых к старым, и над каждым месяцем его название.</summary>
     private void Lay(DateTime today)
     {
         var wanted = new List<object>();
-        var tiles = Rows.OfType<TileRow>().ToList();
-        var used = 0;
-        string? group = null;
-        var row = new List<ItemModel>();
+        string? month = null;
         foreach (var item in shown)
         {
-            var text = Sort switch
-            {
-                SortBy.Date => Words.Month(item.Card.Created.ToLocalTime().DateTime, today),
-                SortBy.Type => item.Kind,
-                _ => "",
-            };
-            if (text != group || row.Count == columns) Flush();
-            if (text != group && text.Length > 0) wanted.Add(headings.TryGetValue(text, out var heading) ? heading : headings[text] = new HeadingRow { Text = text });
-            group = text;
-            if (Shown == ShelfView.List) wanted.Add(item);
-            else row.Add(item);
+            var text = Words.Month(item.Card.Created.ToLocalTime().DateTime, today);
+            if (text != month) wanted.Add(headings.TryGetValue(text, out var heading) ? heading : headings[text] = new HeadingRow { Text = text });
+            month = text;
+            wanted.Add(item);
         }
-        Flush();
         Rows.Become(wanted);
-
-        void Flush()
-        {
-            if (row.Count == 0) return;
-            var line = used < tiles.Count ? tiles[used] : new TileRow();
-            used++;
-            if (!line.Items.SequenceEqual(row)) line.Items = [.. row];
-            (line.Columns, line.PictureHeight) = (columns, pictureHeight);
-            wanted.Add(line);
-            row.Clear();
-        }
     }
 
     private void RefreshStates()
     {
         // Между переменами меняется только то, что ещё отправляется. Остальные тысячи материалов не трогаем.
-        var now = (engine.Catalog.Version, engine.Outbox.Version, engine.Uploader.TroubleVersion, shown);
+        var now = (engine.Catalog.Version, engine.Outbox.Version, engine.Uploader.TroubleVersion, shown, Gallery.Items);
         var isChanged = false;
         if (now != states)
         {
@@ -565,7 +573,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             foreach (var shipment in engine.Outbox.Items)
                 foreach (var file in shipment.Files)
                     if (DocName.Parse(file.Name) is { } name) waiting[name.Id] = shipment;
-            foreach (var item in shown)
+            foreach (var item in Reachable)
                 // Пока ждёт отправки только правка названия, сам материал уже на месте.
                 if (waiting.TryGetValue(item.Id, out var shipment)) leaving.Add((item, shipment));
                 else item.State = engine.Catalog.Find(item.ChatId)?.HasOriginal(item.Card) == true ? ItemState.Stored : ItemState.Missing;
@@ -581,6 +589,24 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             item.State = state;
         }
         if (isChanged) Feed.Sum();
+    }
+
+    /// <summary>Отметки у видео, которым доверяют, и сколько уже скачано у того, что открывается сейчас.</summary>
+    private void RefreshTrust()
+    {
+        var now = (engine.Trusted.Version, shown, Gallery.Items);
+        if (now != trusts)
+        {
+            trusts = now;
+            foreach (var item in Reachable) item.Trust = engine.Trusted.Find(item.Id) switch { null => Ui.Trust.None, { IsReady: true } => Ui.Trust.Open, _ => Ui.Trust.Wanted };
+        }
+        var view = engine.Trusted.View;
+        if (opening?.Id != view.Id)
+        {
+            if (opening is not null) opening.TrustPart = 0;
+            opening = view.Id.Length == 0 ? null : Reachable.FirstOrDefault(item => item.Id == view.Id);
+        }
+        if (opening is not null) opening.TrustPart = view.Fraction;
     }
 
     /// <summary>Архив запирается: на экране и в памяти ничего расшифрованного остаться не должно.</summary>
@@ -599,13 +625,14 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         Rows.Clear();
         Places.Clear();
         Info.Clear();
+        Gallery.Clear();
         drafts.Clear();
         Typed = "";
         saving.Stop();
         items.Clear();
         leaving.Clear();
         shown = [];
-        states = default;
+        (states, trusts, opening) = (default, default, null);
     }
 
     // Слева
@@ -617,9 +644,24 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         IsDrawerOpen = false;
     }
 
-    /// <summary>Строка в сведениях справа: показать только фото или только видео, а повторным нажатием снова всё.</summary>
+    /// <summary>Строка в сведениях справа: «245 фотографий» открывает их плитками на месте самих сведений.</summary>
     [RelayCommand]
-    private void FilterBy(Section to) => Section = Section == to ? Section.All : to;
+    private void OpenGallery(Section kind)
+    {
+        ClearPicked();
+        Gallery.Kind = kind;
+        Refresh();
+    }
+
+    /// <summary>Стрелка назад: снова видны сведения.</summary>
+    [RelayCommand]
+    public void CloseGallery()
+    {
+        if (!Gallery.IsOpen) return;
+        ClearPicked();
+        Gallery.Clear();
+        Refresh();
+    }
 
     [RelayCommand]
     private void ToggleInfo() => ShowsInfo = !ShowsInfo;
@@ -683,17 +725,6 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
 
     // Наверху справа
 
-    /// <summary>Лента, галерея или список.</summary>
-    [RelayCommand]
-    private void ShowAs(ShelfView view)
-    {
-        engine.Options.Update(options => options with { View = view });
-        Refresh();
-    }
-
-    /// <summary>Одной кнопкой из ленты в галерею и обратно.</summary>
-    [RelayCommand]
-    private void ToggleGallery() => ShowAs(View == ShelfView.Feed ? ShelfView.Tiles : ShelfView.Feed);
 
     /// <summary>Открывает календарь. Нажатие на дату в ленте открывает его сразу на этом дне.</summary>
     [RelayCommand]
@@ -709,7 +740,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         var days = here.GroupBy(item => item.Added.Date).ToDictionary(day => day.Key, day => new DayContent(day.Count(), day.Where(item => item.IsVisual).MinBy(item => item.IsVeiled)));
         ask(new CalendarModel(days, from?.Day ?? days.Keys.Max(), DateTime.Today, day =>
         {
-            GoToFeed();
+            Search = "";
             Feed.Reveal(day);
         }));
     }
@@ -719,19 +750,19 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     public void ShowInFeed(ItemModel item)
     {
         if (Place?.ChatId != item.ChatId || Place is CategoryRow row && row.Id != item.Card.Category) Place = Places.OfType<ArchiveRow>().FirstOrDefault(known => known.ChatId == item.ChatId) ?? Place;
-        GoToFeed();
+        // На полосе слева выбраны, скажем, только видео, а в галерее нажали на снимок.
+        if (Section != Section.All && Section != ItemModel.SectionOf(item.Card)) Section = Section.All;
+        Search = "";
         Feed.Reveal(item.Id);
     }
 
-    private void GoToFeed()
-    {
-        Search = "";
-        ShowAs(ShelfView.Feed);
-    }
-
-    /// <summary>Повторный выбор того же порядка разворачивает его.</summary>
+    /// <summary>Порядок в галерее. Повторный выбор того же порядка разворачивает его.</summary>
     [RelayCommand]
-    private void SortAs(SortBy sort) => engine.Options.Update(options => options with { Sort = sort, SortBackwards = options.Sort == sort && !options.SortBackwards });
+    private void SortAs(SortBy sort)
+    {
+        engine.Options.Update(options => options with { Sort = sort, SortBackwards = Sort == sort && !options.SortBackwards });
+        Refresh();
+    }
 
     // Материалы
 
@@ -787,19 +818,31 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     }
 
     [RelayCommand]
-    private void OpenItem(ItemModel item)
+    private void OpenItem(ItemModel item) => Open(item, shown);
+
+    /// <summary>Нажали в галерее. Дальше листается она, а сообщение показывается на своём месте в ленте.</summary>
+    [RelayCommand]
+    private void OpenListed(ItemModel item)
+    {
+        if (item.IsNote && !IsPicking) ShowInFeed(item);
+        else Open(item, Gallery.Items);
+    }
+
+    /// <param name="item">На что нажали.</param>
+    /// <param name="around">Что лежит рядом: это можно листать и слушать подряд.</param>
+    private void Open(ItemModel item, IReadOnlyList<ItemModel> around)
     {
         if (IsPicking) TogglePicked(item);
-        // Нажатие на сообщение, как и в Telegram, ничего не открывает. А в списке и галерее его иначе не прочитать.
+        // Нажатие на сообщение, как и в Telegram, ничего не открывает. А среди найденного его иначе не прочитать.
         else if (item.IsNote && IsFeed) return;
         else if (!item.IsMedia) Edit(item);
-        else if (item.Card.Type == ItemType.Audio) Listen(item);
+        else if (item.Card.Type == ItemType.Audio) Listen(item, around);
         else
         {
             var place = Videos.PlaceOf(item);
             Videos.Pause(true);
             if (item.Card.Type == ItemType.Video) Music?.Hold(true);
-            Viewer = new ViewerModel(engine, this, [.. shown.Where(known => known.Card.Type is ItemType.Photo or ItemType.Video)], item, place);
+            Viewer = new ViewerModel(engine, this, [.. around.Where(known => known.Card.Type is ItemType.Photo or ItemType.Video)], item, place);
         }
     }
 
@@ -824,7 +867,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     }
 
     /// <summary>Нажатие на песню включает её, а на ту, что уже играет, ставит на паузу.</summary>
-    private void Listen(ItemModel item)
+    private void Listen(ItemModel item, IReadOnlyList<ItemModel> around)
     {
         if (Music?.Item == item)
         {
@@ -837,7 +880,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             ask(new NoteModel("Этой записи пока нет", "Файла ещё нет в Telegram. Возможно, другое устройство не закончило отправку."));
             return;
         }
-        var music = new MusicModel(engine, [.. shown.Where(known => known.Card.Type == ItemType.Audio && known.State != ItemState.Missing)], item);
+        var music = new MusicModel(engine, [.. around.Where(known => known.Card.Type == ItemType.Audio && known.State != ItemState.Missing)], item);
         music.Closed += () => Music = null;
         Music = music;
     }
@@ -852,24 +895,25 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     public void TogglePicked(ItemModel item)
     {
         item.IsPicked = !item.IsPicked;
-        Picked = shown.Count(known => known.IsPicked);
+        Picked = Reachable.Count(known => known.IsPicked);
     }
 
     [RelayCommand]
     public void ClearPicked()
     {
-        foreach (var item in shown) item.IsPicked = false;
+        foreach (var item in Reachable) item.IsPicked = false;
         Picked = 0;
     }
 
+    /// <summary>Пока открыта галерея, выбирают в ней.</summary>
     [RelayCommand]
     private void PickAll()
     {
-        foreach (var item in shown) item.IsPicked = true;
-        Picked = shown.Count;
+        foreach (var item in Gallery.IsOpen && Gallery.Kind != Section.Links ? Gallery.Items : shown) item.IsPicked = true;
+        Picked = Reachable.Count(item => item.IsPicked);
     }
 
-    private IReadOnlyList<ItemModel> PickedItems => [.. shown.Where(item => item.IsPicked)];
+    private IReadOnlyList<ItemModel> PickedItems => [.. Reachable.Where(item => item.IsPicked)];
 
     [RelayCommand]
     private void MovePicked() => Move(PickedItems);
@@ -900,12 +944,14 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
         else Save(row.Items);
     }
 
-    public void Copy(ItemModel item)
+    public void Copy(ItemModel item) => Copy(item.Comment, "Текст скопирован.");
+
+    public void Copy(string text, string done)
     {
         try
         {
-            Clipboard.SetText(item.Comment);
-            tell("Текст скопирован.", null);
+            Clipboard.SetText(text);
+            tell(done, null);
         }
         catch (COMException)
         {
@@ -978,6 +1024,49 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
             }, dangerous: true));
     }
 
+    // Открытые видео
+
+    /// <summary>«Доверять этому видео»: оно скачается целиком и ляжет обычным файлом.</summary>
+    public void Trust(ItemModel item)
+    {
+        if (item.CanTrust) TrustBoxes.Trust(engine, ask, item.ChatId, [item.Card], isWhole: false);
+        Refresh();
+    }
+
+    /// <summary>«Больше не доверять»: открытый файл стирается сразу, в архиве всё остаётся.</summary>
+    public async Task Distrust(ItemModel item)
+    {
+        var isOpen = item.Trust == Ui.Trust.Open;
+        if (await engine.Trusted.Forget(video => video.Id == item.Id) is { Count: > 0 } stuck) ask(new NoteModel("Файл пока на месте", TrustBoxes.Explain(stuck, "Закройте её, и МедиаСейф сотрёт файл сам.")));
+        else if (isOpen) tell("Открытый файл удалён. В архиве видео осталось.", null);
+        Refresh();
+    }
+
+    public void ShowOpened(ItemModel item)
+    {
+        if (engine.Trusted.Find(item.Id) is { IsReady: true } video) Links.Show(video.Path);
+    }
+
+    /// <summary>«Доверять всем видео» в группе или категории.</summary>
+    [RelayCommand]
+    private void TrustAll(PlaceRow? row)
+    {
+        if ((row ?? Place) is not { } place || engine.Catalog.Find(place.ChatId) is not { } archive) return;
+        TrustBoxes.Trust(engine, ask, place.ChatId, [.. archive.Items.Values.Select(held => held.Card)
+            .Where(card => card.Type == ItemType.Video && IsIn(place, archive, card) && engine.Trusted.Find(card.Id) is null && (archive.HasOriginal(card) || engine.Originals.IsHere(card)))
+            .OrderByDescending(card => card.AddedAt)], isWhole: true);
+    }
+
+    /// <summary>«Удалить открытые видео» в группе или категории.</summary>
+    [RelayCommand]
+    private void EraseOpened(PlaceRow? row)
+    {
+        if ((row ?? Place) is not { } place || engine.Catalog.Find(place.ChatId) is not { } archive) return;
+        ask(TrustBoxes.Erase(engine, video => video.ChatId == place.ChatId && archive.Items.TryGetValue(video.Id, out var held) && IsIn(place, archive, held.Card)));
+    }
+
+    private static bool IsIn(PlaceRow place, Archive archive, ItemCard card) => place is not CategoryRow row || row.Id == archive.CategoryOf(card);
+
     // Меню сбоку
 
     [RelayCommand]
@@ -991,7 +1080,7 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     }
 
     [RelayCommand]
-    private void OpenGallery()
+    private void OpenPapers()
     {
         IsDrawerOpen = false;
         ask(new PaperGalleryModel(engine, themes, ask));
@@ -1063,6 +1152,12 @@ public sealed partial class ShellModel : ObservableObject, IViewerHost
     private static void OpenTelegram(PlaceRow? row)
     {
         if (row is not null) Links.Telegram(row.ChatId);
+    }
+
+    [RelayCommand]
+    private void OpenUpdate()
+    {
+        if (engine.Updates.Found is { } release) ask(new UpdateModel(engine, release));
     }
 
     [RelayCommand]

@@ -18,12 +18,14 @@ public static class Mosaic
     /// <param name="width">Ширина блока.</param>
     public static Layout Lay(IReadOnlyList<double> ratios, double width) => ratios.Count == 1 ? One(ratios[0], width) : Many(ratios, width);
 
-    /// <summary>Одиночный снимок показывается целиком, но не выше квадрата и не уже, чем нужно для времени под ним.</summary>
+    /// <summary>
+    /// Одиночный снимок занимает всю ширину, поэтому сообщения в ленте одного размера. Выше квадрата он не бывает: по бокам
+    /// высокого остаётся место, и его закрывает размытый фон.
+    /// </summary>
     private static Layout One(double ratio, double width)
     {
-        var scale = Math.Min(width, width * ratio);
-        var size = new Size(Math.Round(Math.Clamp(scale, 170, width)), Math.Round(Math.Clamp(scale / ratio, 100, width)));
-        return new Layout([new Rect(size)], size.Width, size.Height);
+        var height = Math.Round(Math.Clamp(width / ratio, 100, width));
+        return new Layout([new Rect(0, 0, width, height)], width, height);
     }
 
     private static Layout Many(IReadOnlyList<double> ratios, double width)

@@ -147,7 +147,7 @@ public sealed class WallpapersTests : LabTests
         Assert.True(await PaperPainter.CanRead(Papers.Current(dark: false)));
         // На диске картинки в открытом виде нет.
         foreach (var saved in Directory.EnumerateFiles(Path.Combine(device.Folder, "papers"), "*", SearchOption.AllDirectories))
-            Assert.True(File.ReadAllBytes(saved).AsSpan().IndexOf(jpeg) < 0, $"открытая картинка в файле {saved}");
+            Assert.True(Contents(saved).AsSpan().IndexOf(jpeg) < 0, $"открытая картинка в файле {saved}");
         Assert.Equal(["own", mine.Id], Papers.Gallery(dark: false).Select(paper => paper.Id));
         await device.Crash();
         await device.Start();

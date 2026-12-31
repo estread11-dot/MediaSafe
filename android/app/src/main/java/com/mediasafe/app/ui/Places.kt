@@ -4,6 +4,7 @@ import com.mediasafe.app.storage.Section
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.Held
 import com.mediasafe.app.vault.ItemCard
+import com.mediasafe.app.vault.ItemType
 
 /** Вкладка со всеми чатами или с материалами одного вида. */
 val Section.title get() = when (this) {
@@ -88,5 +89,16 @@ object Places {
             }
         }
         return Section.entries.associateWith { counts[it.ordinal] }
+    }
+}
+
+/** Сколько видео в группе или категории лежит открытыми и скольким ещё не доверяют. */
+class TrustCount(val opened: Int, val fresh: Int) {
+    companion object {
+        fun of(archive: Archive, category: String?, trusted: Map<String, *>): TrustCount {
+            val videos = archive.items.values.filter { it.card.type == ItemType.VIDEO && (category == null || archive.categoryOf(it.card) == category) }
+            val opened = videos.count { it.card.id in trusted }
+            return TrustCount(opened, videos.size - opened)
+        }
     }
 }

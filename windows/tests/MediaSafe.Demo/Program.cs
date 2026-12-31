@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -67,6 +68,8 @@ public static class Program
             Paths = new AppPaths(Path.Combine(home, "data")),
             Telegram = () => args.Contains("--real") ? new Telegram.TdLibrary() : library = new FakeTdlib(cloud),
             HideSecrets = args.Contains("--hide"),
+            // О новых версиях учебный режим не спрашивает.
+            Updates = options => new Work.Updates(Path.Combine(home, "data", "update"), options, TimeProvider.System, new NoWeb()),
             Prepare = window =>
             {
                 shown = window;
@@ -84,7 +87,7 @@ public static class Program
         switch (what)
         {
             case "pick":
-                foreach (var item in model.Shell!.Rows.SelectMany(row => row is Ui.TileRow tiles ? tiles.Items : row is Ui.ItemModel one ? [one] : []).Concat(model.Shell.Feed.Rows.OfType<Ui.MessageRow>().SelectMany(row => row.Items)).Where(item => item.Name.StartsWith(rest)).ToList()) model.Shell.TogglePicked(item);
+                foreach (var item in model.Shell!.Rows.OfType<Ui.ItemModel>().Concat(model.Shell.Feed.Rows.OfType<Ui.MessageRow>().SelectMany(row => row.Items)).Where(item => item.Name.StartsWith(rest)).ToList()) model.Shell.TogglePicked(item);
                 break;
             case "shot":
                 Shoot(window, rest);
@@ -162,4 +165,9 @@ public static class Program
     }
 
     private static string? After(string[] args, string name) => Array.IndexOf(args, name) is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+
+    private sealed class NoWeb : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken stop) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
 }

@@ -14,23 +14,6 @@ public sealed class SecrecyTests : LabTests
     /// <summary>Всё, что не должно встретиться ни на сервере, ни на диске устройства.</summary>
     private static readonly string[] Secrets = ["СОВЕРШЕННО ОТКРЫТЫЕ", "ОТКРЫТАЯ МИНИАТЮРА", "Лиса у реки", "тайное место", "Лисы", "image/jpeg"];
 
-    /// <summary>Программа работает, и файл может быть занят или уже исчезнуть. Занятый надо дождаться, а не пропустить.</summary>
-    private static byte[] Contents(string file)
-    {
-        for (var attempt = 0; ; attempt++)
-            try
-            {
-                return File.ReadAllBytes(file);
-            }
-            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-            {
-                return [];
-            }
-            catch (IOException) when (attempt < 100)
-            {
-                Thread.Sleep(20);
-            }
-    }
 
     private static void HasNothingOpen(string folder)
     {

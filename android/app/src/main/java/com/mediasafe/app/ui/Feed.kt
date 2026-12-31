@@ -106,11 +106,12 @@ object Mosaic {
      */
     fun lay(ratios: List<Float>, width: Float): Layout = if (ratios.size == 1) one(ratios[0], width) else many(ratios, width)
 
-    /** Одиночный снимок показывается целиком, но не выше, чем полторы ширины, и не уже, чем нужно для времени под ним. */
+    /**
+     * Одиночный снимок занимает всю ширину, поэтому сообщения в ленте одного размера. Очень высоким он не бывает: такой стоит
+     * посередине целиком, а место по бокам закрывает размытый фон.
+     */
     private fun one(ratio: Float, width: Float): Layout {
-        val highest = width * 1.35f
-        val fit = minOf(width, highest * ratio)
-        val place = Place(0f, 0f, fit.coerceIn(150f, width).roundToInt().toFloat(), (fit / ratio).coerceIn(90f, highest).roundToInt().toFloat())
+        val place = Place(0f, 0f, width, (width / ratio).coerceIn(90f, width * 1.35f).roundToInt().toFloat())
         return Layout(listOf(place), place.width, place.height)
     }
 

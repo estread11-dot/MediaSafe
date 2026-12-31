@@ -18,6 +18,9 @@ public sealed record Launch
     /// <summary>Запрещать снимки экрана с ключами и паролем.</summary>
     public bool HideSecrets { get; init; } = true;
 
+    /// <summary>Откуда узнавать о новых версиях. Null — с настоящей страницы выпусков.</summary>
+    public Func<OptionsStore, Work.Updates>? Updates { get; init; }
+
     /// <summary>Подготовить окно до показа: учебный режим может поставить его в нужное место.</summary>
     public Action<Window> Prepare { get; init; } = _ => { };
 }
@@ -55,7 +58,13 @@ public partial class App
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        engine = new Engine(launch.Paths, launch.Telegram(), new MediaProbe(() => engine.Options.Current.VideoThumbs), new WindowsCipher(), time);
+        engine = new Engine(launch.Paths, launch.Telegram(), new MediaProbe(() => engine.Options.Current.VideoThumbs), new WindowsCipher(), time, updates: launch.Updates);
+        engine.Updates.Launched += () => Dispatcher.BeginInvoke(() =>
+        {
+            // Программа сейчас же откроется снова, поэтому об открытых видео не спрашивает: они остаются как есть.
+            engine.Trusted.Leave();
+            LeaveNow();
+        });
         engine.Start();
         themes = new Themes(engine.Options);
         PutOnTheme();
@@ -67,8 +76,7 @@ public partial class App
         {
             if (leaving) return;
             closing.Cancel = true;
-            if (model.Unfinished() is { Length: > 0 } reason) model.AskToLeave(reason, LeaveNow);
-            else LeaveNow();
+            model.AskToLeave(LeaveNow);
         };
         // Человек отошёл от компьютера и заблокировал Windows: архив тоже запирается.
         SystemEvents.SessionSwitch += (_, change) =>

@@ -29,6 +29,9 @@ public static class Places
         return CloudOf(full) is { Length: > 0 } cloud ? $"Эта папка попадает в облако ({cloud}), и файлы ушли бы туда незашифрованными. Выберите другую." : null;
     }
 
+    /// <summary>Отказ, если две папки лежат одна внутри другой. Null, если они друг другу не мешают.</summary>
+    public static string? Clash(string folder, string? other, string refusal) => other is { Length: > 0 } && (IsInside(folder, other) || IsInside(other, folder)) ? refusal : null;
+
     public static bool IsInside(string folder, string place) =>
         (Path.TrimEndingDirectorySeparator(folder) + "\\").StartsWith(Path.TrimEndingDirectorySeparator(place) + "\\", StringComparison.OrdinalIgnoreCase);
 }

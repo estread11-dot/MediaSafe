@@ -28,6 +28,7 @@ public static partial class Messages
         PhotoUnreadableException => "Windows не умеет открывать такую картинку. Сохраните её копию и откройте в другой программе.",
         FileNotFoundException or DirectoryNotFoundException => "Файла нет на месте.",
         Work.NoRoomException => "На диске не хватает места, чтобы его зашифровать.",
+        Work.DiskAwayException => "Диск, на который оно записывалось, не подключён.",
         UnauthorizedAccessException => "Windows не пускает к этому файлу.",
         IOException when (error.HResult & 0xFFFF) is 32 or 33 => "Файл занят другой программой.",
         IOException when (error.HResult & 0xFFFF) is 39 or 112 => "На диске закончилось место.",

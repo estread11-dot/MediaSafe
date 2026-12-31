@@ -96,6 +96,42 @@ public static class Photos
         }
     }
 
+    /// <summary>
+    /// Крошечная размытая копия. Растянутая, она закрывает место по бокам высокой картинки, а весит несколько килобайт.
+    /// </summary>
+    public static BitmapSource Blur(BitmapSource picture)
+    {
+        const int side = 48, radius = 3, turns = 3;
+        var shrink = Math.Min(1, (double)side / Math.Max(picture.PixelWidth, picture.PixelHeight));
+        var small = new FormatConvertedBitmap(new TransformedBitmap(picture, new ScaleTransform(shrink, shrink)), PixelFormats.Bgr32, null, 0);
+        var (width, height) = (small.PixelWidth, small.PixelHeight);
+        var pixels = new byte[width * height * 4];
+        small.CopyPixels(pixels, width * 4, 0);
+        for (var turn = 0; turn < turns; turn++) pixels = Smear(Smear(pixels, width, height, 4, width * 4), height, width, width * 4, 4);
+        var blurred = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgr32, null, pixels, width * 4);
+        blurred.Freeze();
+        return blurred;
+
+        // Каждая точка становится средней из соседних в своём ряду. За краем повторяется крайняя.
+        static byte[] Smear(byte[] from, int length, int lines, int step, int nextLine)
+        {
+            var to = new byte[from.Length];
+            for (var line = 0; line < lines; line++)
+                for (var color = 0; color < 3; color++)
+                {
+                    var start = line * nextLine + color;
+                    var sum = 0;
+                    for (var near = -radius; near <= radius; near++) sum += from[start + Math.Clamp(near, 0, length - 1) * step];
+                    for (var at = 0; at < length; at++)
+                    {
+                        to[start + at * step] = (byte)(sum / (radius * 2 + 1));
+                        sum += from[start + Math.Min(at + radius + 1, length - 1) * step] - from[start + Math.Max(at - radius, 0) * step];
+                    }
+                }
+            return to;
+        }
+    }
+
     private static BitmapImage Decode(Stream stream, About about, int fit, BitmapCreateOptions options)
     {
         stream.Position = 0;

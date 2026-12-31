@@ -25,6 +25,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Открывает оригиналы для просмотрщика и плеера. Нужные куски берутся из очереди отправки, потом из кеша,
@@ -34,6 +35,38 @@ class Originals(private val lock: ArchiveLock, private val catalog: Catalog, pri
 
     /** Читатель с любого места. Закрыть его обязан тот, кто открыл. */
     fun open(chatId: Long, item: ItemCard): SealedReader = pass(emptyList()).use { it.open(chatId, item) }
+
+    /**
+     * Заранее скачивает оригинал в кеш, зашифрованным. Сначала начало и самый конец: с них плеер и начинает, поэтому
+     * видео заиграет сразу, даже если остальное ещё не готово.
+     *
+     * @param most больше стольких кусков не брать.
+     * @param calm дождаться, пока то, что смотрят сейчас, перестанет нуждаться в сети.
+     */
+    suspend fun warm(chatId: Long, item: ItemCard, most: Int, calm: suspend () -> Unit) {
+        var room = most
+        for ((name, length) in partsOf(item) { name, length -> name to length }) {
+            if (room <= 0) return
+            if (outbox.find(name) != null) continue
+            val count = ((length + Sealed.SEGMENT - 1) / Sealed.SEGMENT).toInt()
+            val order = ((0 until minOf(START, count)) + (count - 1) + (0 until count)).distinct().filter { !cache.hasPart(name, it) }.take(room)
+            room -= order.size
+            if (order.isEmpty()) continue
+            val message = catalog.find(chatId)?.files?.get(name.toString()) ?: return
+            depot.hold(chatId, message)
+            try {
+                for (segment in order) {
+                    calm()
+                    // Плеер мог взять этот кусок сам.
+                    if (cache.hasPart(name, segment)) continue
+                    val start = segment.toLong() * Sealed.SEGMENT
+                    cache.write(name, depot.read(chatId, message, start, minOf(Sealed.SEGMENT.toLong(), length - start).toInt(), quiet = true), segment)
+                }
+            } finally {
+                scope.launch { depot.release(chatId, message) }
+            }
+        }
+    }
 
     /**
      * Пропуск к нескольким материалам. С ним они открываются и тогда, когда архив уже заперт: так играет музыка,
@@ -48,8 +81,9 @@ class Originals(private val lock: ArchiveLock, private val catalog: Catalog, pri
     }
 
     inner class Pass internal constructor(private val content: ByteArray, private val messages: Map<String, Long>) : Closeable {
-        fun open(chatId: Long, item: ItemCard): SealedReader {
-            val sources = partsOf(item) { name, length -> Part(chatId, name, length, outbox.find(name), messages[name.toString()]) }
+        /** @param passing читают один раз подряд, и в кеше этому делать нечего. */
+        fun open(chatId: Long, item: ItemCard, passing: Boolean = false): SealedReader {
+            val sources = partsOf(item) { name, length -> Part(chatId, name, length, outbox.find(name), messages[name.toString()], passing) }
             return SealedReader(sources, content) { part -> DocName.data(item.id, part).bound(item.parts) }
         }
 
@@ -63,7 +97,7 @@ class Originals(private val lock: ArchiveLock, private val catalog: Catalog, pri
     /** Лежит ли оригинал на этом телефоне целиком: скачивать для просмотра ничего не придётся. */
     fun isHere(item: ItemCard): Boolean = partsOf(item) { name, length -> outbox.find(name) != null || cache.has(name, length) }.all { it }
 
-    private inner class Part(private val chatId: Long, private val name: DocName, override val length: Long, private val waiting: File?, private val known: Long?) : SegmentSource {
+    private inner class Part(private val chatId: Long, private val name: DocName, override val length: Long, private val waiting: File?, private val known: Long?, private val passing: Boolean) : SegmentSource {
         private val work = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.IO)
 
         /** Скачивает кто-то один: либо то, что нужно сейчас, либо запас на будущее. */
@@ -71,16 +105,23 @@ class Originals(private val lock: ArchiveLock, private val catalog: Catalog, pri
 
         @Volatile
         private var wanted = 0
+
+        @Volatile
         private var message = 0L
+
+        /** Запас, который не попадёт в кеш. Отсюда его и заберут. */
+        private val spare = ConcurrentHashMap<Int, ByteArray>()
 
         override fun read(segment: Int): ByteArray {
             wanted = segment
             local(segment)?.let { ready -> return ready.also { prepare(segment + 1) } }
             val data = try {
-                runBlocking { work.async { fetch(segment) }.await() }
+                runBlocking { work.async { fetch(segment, false) }.await() }
             } catch (e: CancellationException) {
                 throw IOException("closed", e)
             }
+            // Первый кусок читают дважды: сначала ради заголовка, потом целиком. Кеша, который бы его придержал, здесь нет.
+            if (passing && segment == 0) spare[0] = data
             prepare(segment + 1)
             return data
         }
@@ -94,15 +135,26 @@ class Originals(private val lock: ArchiveLock, private val catalog: Catalog, pri
             } catch (_: IOException) {
                 // Файл только что отправили, и он уже переехал в кеш.
             }
-            return cache.read(name, segment)
+            return spare.remove(segment) ?: cache.read(name, segment)
         }
 
         private fun sizeOf(segment: Int) = minOf(Sealed.SEGMENT.toLong(), length - segment.toLong() * Sealed.SEGMENT).toInt()
 
-        private suspend fun fetch(segment: Int): ByteArray = line.withLock {
-            cache.read(name, segment)?.let { return it }
+        /** @param ahead про запас. Пустой ответ значит, что такой кусок уже есть или больше не нужен. */
+        private suspend fun fetch(segment: Int, ahead: Boolean): ByteArray = line.withLock {
+            // Забирать из запаса, когда запасаем сами, нельзя: он для того, кто читает.
+            if (ahead) { if (segment <= wanted || spare.containsKey(segment) || cache.hasPart(name, segment)) return EMPTY } else local(segment)?.let { return it }
             if (message == 0L) message = (catalog.find(chatId)?.files?.get(name.toString()) ?: known ?: throw TdError(404, "Not Found")).also { depot.hold(chatId, it) }
-            depot.read(chatId, message, segment.toLong() * Sealed.SEGMENT, sizeOf(segment)).also { cache.write(name, it, segment) }
+            val data = depot.read(chatId, message, segment.toLong() * Sealed.SEGMENT, sizeOf(segment))
+            if (!passing) cache.write(name, data, segment) else if (ahead) spare[segment] = data
+            // Прочитали до конца, и копия, которую держит библиотека, больше не нужна: у большого видео таких частей несколько.
+            if (passing && segment.toLong() * Sealed.SEGMENT + data.size == length) letGo()
+            return data
+        }
+
+        private fun letGo() {
+            val used = synchronized(spare) { message.also { message = 0 } }
+            if (used != 0L) scope.launch { depot.release(chatId, used) }
         }
 
         /** Тихо скачивает несколько следующих кусков, если сейчас никто ничего не ждёт. */
@@ -112,7 +164,7 @@ class Originals(private val lock: ArchiveLock, private val catalog: Catalog, pri
                 try {
                     var next = first
                     while (next in wanted..wanted + AHEAD && next.toLong() * Sealed.SEGMENT < length) {
-                        if (cache.read(name, next) == null) fetch(next)
+                        fetch(next, true)
                         next++
                     }
                 } catch (_: TdError) {
@@ -125,13 +177,17 @@ class Originals(private val lock: ArchiveLock, private val catalog: Catalog, pri
 
         override fun close() {
             work.cancel()
-            val used = message
-            if (used != 0L) scope.launch { depot.release(chatId, used) }
+            spare.clear()
+            letGo()
         }
     }
 
-    private companion object {
+    companion object {
+        /** Столько кусков в начале нужно, чтобы видео пошло без запинки. */
+        const val START = 4
+        private val EMPTY = ByteArray(0)
+
         /** Столько кусков готовится заранее, чтобы видео не спотыкалось. */
-        const val AHEAD = 3
+        private const val AHEAD = 3
     }
 }

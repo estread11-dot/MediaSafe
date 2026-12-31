@@ -6,6 +6,7 @@ using MediaSafe.Media;
 using MediaSafe.Storage;
 using MediaSafe.Telegram;
 using MediaSafe.Vault;
+using MediaSafe.Work;
 
 namespace MediaSafe.Ui;
 
@@ -18,12 +19,18 @@ public sealed partial class ViewerModel : ObservableObject
     /// <summary>Соседние снимки держим наготове, чтобы листать без ожидания.</summary>
     private const int Ready = 3;
 
+    /// <summary>Сначала пусть пойдёт то, что открыли, а уж потом скачивается запас.</summary>
+    private static readonly TimeSpan Pause = TimeSpan.FromMilliseconds(700);
+
     private readonly Engine engine;
     private readonly IViewerHost host;
     private readonly List<ItemModel> list;
     private readonly List<(string Id, BitmapSource Photo)> ready = [];
     private CancellationTokenSource turn = new();
     private bool isClosed, isDamaged;
+
+    /// <summary>Куда листают: вперёд или назад. С той стороны и готовится следующее.</summary>
+    private int way = 1;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Title), nameof(When), nameof(Place))] private ItemModel item = null!;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Shown))] private BitmapSource? photo;
@@ -55,13 +62,17 @@ public sealed partial class ViewerModel : ObservableObject
     [RelayCommand]
     private void Previous()
     {
-        if (HasPrevious) Go(list[list.IndexOf(Item) - 1]);
+        if (!HasPrevious) return;
+        way = -1;
+        Go(list[list.IndexOf(Item) - 1]);
     }
 
     [RelayCommand]
     private void Next()
     {
-        if (HasNext) Go(list[list.IndexOf(Item) + 1]);
+        if (!HasNext) return;
+        way = 1;
+        Go(list[list.IndexOf(Item) + 1]);
     }
 
     [RelayCommand]
@@ -114,8 +125,8 @@ public sealed partial class ViewerModel : ObservableObject
     private void OnFinished()
     {
         if (Player?.Repeat != Repeat.All) return;
-        var videos = list.Where(known => known.Card.Type == ItemType.Video && known.State != ItemState.Missing).ToList();
-        if (videos.Count > 0) Go(videos[(videos.IndexOf(Item) + 1) % videos.Count]);
+        way = 1;
+        if (VideoAfter(Item) is { } next) Go(next);
     }
 
     private void Go(ItemModel next, TimeSpan place = default)
@@ -137,9 +148,51 @@ public sealed partial class ViewerModel : ObservableObject
         if (next.State == ItemState.Missing) Error = "Этого файла пока нет в Telegram. Возможно, другое устройство ещё не закончило отправку.";
         else
         {
-            Player = new PlayerModel(engine.Originals.Open(next.ChatId, next.Card), next.Card.Mime, isVideo: true, engine.Options, place);
+            Player = new PlayerModel(engine.Play(next.ChatId, next.Card), next.Card.Mime, isVideo: true, engine.Options, place);
             Player.Finished += OnFinished;
+            LookAhead(next, turn.Token).Watch("Следующее видео");
         }
+    }
+
+    /// <summary>
+    /// Готовит то, что откроют следом: снимок целиком, а у видео сначала начало, чтобы оно пошло сразу. Потом досматриваемое
+    /// докачивается до конца, а за ним и следующее. Всё это тише того, что нужно плееру прямо сейчас.
+    /// </summary>
+    private async Task LookAhead(ItemModel now, CancellationToken stop)
+    {
+        try
+        {
+            var at = list.IndexOf(now);
+            var beside = list.ElementAtOrDefault(at + way) ?? list.ElementAtOrDefault(at - way);
+            // Включён показ подряд: следующим станет видео, даже если между ними снимки.
+            if (now.Card.Type == ItemType.Video && Player?.Repeat == Repeat.All && VideoAfter(now) is { } following) beside = following;
+            if (beside is { Card.Type: ItemType.Photo }) await Prepare(beside, stop);
+            if (!engine.Options.Current.NextAhead || Metered.IsNow) return;
+            await Task.Delay(Pause, stop);
+            var next = beside is { Card.Type: ItemType.Video, Trust: not Trust.Open, State: not ItemState.Missing } && beside != now ? beside : null;
+            // Очень большое видео вытеснило бы из кеша всё остальное. У такого готовится только начало.
+            bool Fits(ItemModel item) => item.Card.Size < engine.Options.Current.CacheLimit / 3;
+            if (next is not null) await engine.Originals.Warm(next.ChatId, next.Card, Originals.Start + 1, Calm, stop);
+            if (now is { Card.Type: ItemType.Video, Trust: not Trust.Open } && Fits(now)) await engine.Originals.Warm(now.ChatId, now.Card, int.MaxValue, Calm, stop);
+            if (next is not null && Fits(next)) await engine.Originals.Warm(next.ChatId, next.Card, int.MaxValue, Calm, stop);
+        }
+        catch (Exception e) when (e is TdError or IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+            // Не вышло заранее, скачается, когда откроют.
+        }
+
+        async Task Calm(CancellationToken stop)
+        {
+            // С ноутбуком могли выйти из дома, и теперь сеть идёт от телефона.
+            if (!engine.Options.Current.NextAhead || Metered.IsNow) throw new OperationCanceledException();
+            while (Player is { IsWaiting: true }) await Task.Delay(Pause, stop).ConfigureAwait(false);
+        }
+    }
+
+    private ItemModel? VideoAfter(ItemModel now)
+    {
+        var videos = list.Where(known => known.Card.Type == ItemType.Video && known.State != ItemState.Missing).ToList();
+        return videos.Count == 0 ? null : videos[(videos.IndexOf(now) + 1) % videos.Count];
     }
 
     private async Task ShowPhoto(ItemModel next, CancellationToken stop)
@@ -174,8 +227,7 @@ public sealed partial class ViewerModel : ObservableObject
         {
             if (!stop.IsCancellationRequested) IsLoading = false;
         }
-        var at = list.IndexOf(next);
-        if (at >= 0 && at + 1 < list.Count && list[at + 1] is { Card.Type: ItemType.Photo } neighbour) Prepare(neighbour, stop).Watch("Следующий снимок");
+        LookAhead(next, stop).Watch("Следующий снимок");
     }
 
     private async Task Prepare(ItemModel neighbour, CancellationToken stop)

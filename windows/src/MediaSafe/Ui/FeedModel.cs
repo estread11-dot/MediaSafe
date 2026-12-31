@@ -46,11 +46,14 @@ public sealed partial class DayRow : FeedRow
     public override string ToString() => Text;
 }
 
-/// <summary>Сообщение с материалом или с целым альбомом. Над каждым стоит название категории или группы, как в каналах Telegram.</summary>
+/// <summary>Сообщение с материалом или с целым альбомом.</summary>
 public abstract partial class MessageRow : FeedRow
 {
     [ObservableProperty] private string time = "";
+
+    /// <summary>Категория, название которой стоит над сообщением. Null, если и так понятно, откуда оно.</summary>
     [ObservableProperty] private Emblem? emblem;
+
     [ObservableProperty] private ItemState state;
 
     /// <summary>Сюда только что перешли из поиска или календаря.</summary>
@@ -73,8 +76,11 @@ public abstract partial class MessageRow : FeedRow
     }
 }
 
-/// <summary>Снимок альбома и его место.</summary>
-public sealed record PictureTile(ItemModel Item, Rect Place);
+/// <summary>Снимок и его место.</summary>
+/// <param name="Item">Материал.</param>
+/// <param name="Place">Место в блоке.</param>
+/// <param name="IsWhole">Показать целиком, а остаток места закрыть размытым фоном. В альбоме края чуть обрезаются.</param>
+public sealed record PictureTile(ItemModel Item, Rect Place, bool IsWhole);
 
 /// <summary>Фото или видео крупной картинкой, а несколько сразу — альбомом.</summary>
 public sealed partial class PictureRow : MessageRow
@@ -93,7 +99,7 @@ public sealed partial class PictureRow : MessageRow
         ratios = album.ToDictionary(item => item.Id, item => item.Ratio);
         var layout = Mosaic.Lay([.. album.Select(item => item.Ratio)], most);
         (Width, Height) = (layout.Width, layout.Height);
-        Tiles = [.. album.Zip(layout.Places, (item, place) => new PictureTile(item, place))];
+        Tiles = [.. album.Zip(layout.Places, (item, place) => new PictureTile(item, place, album.Count == 1))];
     }
 
     private double mostWas;
@@ -151,10 +157,10 @@ public sealed class FeedModel
     }
 
     /// <param name="items">Материалы от старых к новым.</param>
-    /// <param name="emblemOf">Логотип категории или группы, к которой относится материал.</param>
+    /// <param name="emblemOf">Категория, которую надо назвать над сообщением. Null, если называть нечего.</param>
     /// <param name="grouped">Собирать снимки, добавленные вместе, в альбомы. Иначе у каждого своё сообщение.</param>
     /// <param name="today">Сегодня.</param>
-    public void Show(IReadOnlyList<ItemModel> items, Func<ItemModel, Emblem> emblemOf, bool grouped, DateTime today)
+    public void Show(IReadOnlyList<ItemModel> items, Func<ItemModel, Emblem?> emblemOf, bool grouped, DateTime today)
     {
         var rows = new List<FeedRow>();
         var alive = new HashSet<string>();

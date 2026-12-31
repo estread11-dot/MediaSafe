@@ -58,9 +58,10 @@ public sealed class LoadTests(ITestOutputHelper output) : LabTests
                 shell.Place = shell.Places.OfType<CategoryRow>().Skip(5).First();
                 Say($"категория, {shell.About}");
                 Assert.True(shell.IsFeed);
-                shell.ShowAsCommand.Execute(MediaSafe.Storage.ShelfView.Tiles);
                 shell.Place = shell.Places[0];
-                Say($"галерея, {shell.About}");
+                Say("снова вся группа");
+                shell.OpenGalleryCommand.Execute(MediaSafe.Storage.Section.Photos);
+                Say($"галерея, рядов {shell.Gallery.Rows.Count}");
                 done.SetResult();
             }
             catch (Exception e)

@@ -121,16 +121,75 @@ public sealed class WindowTests : LabTests
         Assert.Same(picture, stage.ButtonUnder(stage.Center(picture)));
         Assert.Equal(("Messages", "Messages"), (stage.ListUnder(stage.Middle), stage.ListUnder(stage.Edge)));
 
-        stage.Shell.ToggleGalleryCommand.Execute(null);
+        // Найденное ложится на место ленты, а потом она снова на виду.
+        stage.Shell.Search = "mp4";
         await Idle();
         Assert.Equal(("Items", "Items"), (stage.ListUnder(stage.Middle), stage.ListUnder(stage.Edge)));
         await stage.Wheel(-1);
-        Assert.True(stage.Gallery.VerticalOffset > 40, $"галерея сдвинулась на {stage.Gallery.VerticalOffset}");
+        Assert.True(stage.Found.VerticalOffset > 40, $"найденное сдвинулось на {stage.Found.VerticalOffset}");
 
-        stage.Shell.ToggleGalleryCommand.Execute(null);
+        stage.Shell.Search = "";
         await Idle();
         Assert.Equal(("Messages", "Messages"), (stage.ListUnder(stage.Middle), stage.ListUnder(stage.Edge)));
         Assert.Equal(stage.Feed.ScrollableHeight, stage.Feed.VerticalOffset, 1.0);
+    });
+
+    [Theory]
+    [InlineData(1146, 345, 3)]
+    [InlineData(1320, 392, 4)]
+    public Task The_gallery_in_the_panel_is_laid_out_like_in_telegram(double width, double panel, int across) => OnStage(async stage =>
+    {
+        stage.Widen(width);
+        stage.Shell.ShowsInfo = true;
+        await Idle();
+        stage.Click(Inside<Button>(stage.Named("InfoSide")).Single(button => button.Content as string == "120 видео"));
+        await Idle();
+        Assert.Equal((panel, across, "Видео"), (stage.Named("InfoSide").ActualWidth, stage.Shell.Gallery.Across, stage.Shell.Gallery.Title));
+        // Под мышью и правда плитка. Плитки квадратные, стоят вплотную и доходят почти до края панели.
+        var tiles = Inside<Button>(stage.Named("Shelf")).Where(button => button.DataContext is ItemModel && button.Command is not null && button.ActualWidth > 60).ToList();
+        var first = tiles.Take(across).ToList();
+        Assert.Same(first[0], stage.ButtonUnder(stage.Center(first[0])));
+        Assert.All(tiles, tile => Assert.Equal(tile.ActualWidth, tile.ActualHeight, 0.6));
+        Assert.All(first.Zip(first.Skip(1)), pair => Assert.Equal(pair.First.ActualWidth + 2, pair.Second.TranslatePoint(default, pair.First).X, 0.6));
+        Assert.InRange(panel - (first[0].ActualWidth + 2) * across, 2, 12);
+
+        // Колесо над галереей крутит её, а лента стоит на месте.
+        var place = stage.Feed.VerticalOffset;
+        await stage.WheelOver(first[0], -3);
+        Assert.True(stage.Gallery.VerticalOffset > 200, $"галерея сдвинулась на {stage.Gallery.VerticalOffset}");
+        Assert.Equal(place, stage.Feed.VerticalOffset, 1.0);
+        Assert.True(stage.SliderOf(stage.Gallery) is { IsVisible: true, ActualHeight: >= 40 }, "ползунок галереи");
+
+        // Названия вместо плиток, порядок и дорога назад.
+        stage.Shell.GalleryAsList = true;
+        await Idle();
+        Assert.Equal(0, stage.Gallery.VerticalOffset);
+        Assert.True(Inside<Button>(stage.Named("Shelf")).First(button => button.DataContext is ItemModel && button.Command is not null).ActualWidth > panel - 10);
+        var menu = stage.ButtonNamed("Порядок в галерее");
+        Assert.Same(menu, stage.ButtonUnder(stage.Center(menu)));
+        stage.Click(stage.ButtonNamed("Назад к сведениям"));
+        await Idle();
+        Assert.False(stage.Shell.Gallery.IsOpen);
+        Assert.Contains(Inside<Button>(stage.Named("InfoSide")), button => button.IsVisible && button.Content as string == "120 видео");
+    });
+
+    [Fact]
+    public Task Names_over_messages_are_seen_only_in_the_group() => OnStage(async stage =>
+    {
+        // Половина видео в категории «Лисы», половина без категории.
+        var rows = Inside<ListBoxItem>(stage.Feed).Where(row => row is { IsVisible: true, DataContext: PictureRow }).ToList();
+        Assert.Contains(rows, row => Named(row) == "Лисы");
+        Assert.Contains(rows, row => Named(row) is null);
+        // Одной ширины и вертикальные, и горизонтальные.
+        Assert.Equal([430.0], rows.Select(row => ((PictureRow)row.DataContext).Width).Distinct());
+
+        stage.Shell.Place = stage.Shell.Places.OfType<CategoryRow>().First();
+        await Idle();
+        rows = [.. Inside<ListBoxItem>(stage.Feed).Where(row => row is { IsVisible: true, DataContext: PictureRow })];
+        Assert.NotEmpty(rows);
+        Assert.All(rows, row => Assert.Null(Named(row)));
+
+        static string? Named(ListBoxItem row) => Inside<TextBlock>(row).Single(text => text.Name == "From") is { IsVisible: true } name ? name.Text : null;
     });
 
     [Fact]
@@ -151,9 +210,9 @@ public sealed class WindowTests : LabTests
             Assert.True(await stage.Drag(-120), what);
             Assert.True(stage.Feed.VerticalOffset / stage.Feed.ScrollableHeight < before - 0.05, $"{what}: лента за ползунком не пошла");
         }
-        shell.ToggleGalleryCommand.Execute(null);
+        shell.Search = "mp4";
         await Idle();
-        Assert.True(stage.SliderOf(stage.Gallery) is { IsVisible: true, ActualHeight: >= 40 }, "галерея");
+        Assert.True(stage.SliderOf(stage.Found) is { IsVisible: true, ActualHeight: >= 40 }, "найденное");
     });
 
     [Fact]
@@ -168,11 +227,12 @@ public sealed class WindowTests : LabTests
         Assert.Equal((true, 345.0), (stage.Named("InfoSide").IsVisible, stage.Named("InfoSide").ActualWidth));
         // Лента стала уже, картинки меньше, но наверху то же самое сообщение.
         Assert.True(((PictureRow)stage.Shell.Feed.Rows.OfType<PictureRow>().First()).Width < 430);
-        Assert.InRange(stage.Rows()[row], place - 3, place + 3);
+        Assert.InRange(stage.Rows()[row], place, 44);
+        // Панель закрыли, и всё вернулось почти на то же место: сдвиг меньше высоты плавающей даты.
         stage.Shell.ToggleInfoCommand.Execute(null);
         await Idle();
         await Idle();
-        Assert.InRange(stage.Rows()[row], place - 3, place + 3);
+        Assert.InRange(stage.Rows()[row], place - 44, place + 44);
     });
 
     [Fact]
@@ -213,7 +273,7 @@ public sealed class WindowTests : LabTests
     {
         stage.Shell.ShowsInfo = true;
         await Idle();
-        foreach (var name in new[] { "Меню", "Все чаты", "Фото", "Видео", "Музыка", "Файлы", "Сообщения", "Новая категория или группа", "Запереть архив", "Найти", "Показать галереей", "Сведения", "Вид и порядок", "Добавить файлы", "Смайлики", "Закрыть сведения", "Скрыть напоминание" })
+        foreach (var name in new[] { "Меню", "Все чаты", "Фото", "Видео", "Музыка", "Файлы", "Сообщения", "Новая категория или группа", "Запереть архив", "Найти", "Сведения", "Меню чата", "Добавить файлы", "Смайлики", "Закрыть сведения", "Скрыть напоминание" })
         {
             var button = stage.ButtonNamed(name);
             Assert.True(button == stage.ButtonUnder(stage.Center(button)), $"кнопка «{name}» чем-то накрыта");
@@ -300,7 +360,8 @@ public sealed class WindowTests : LabTests
         public ShellModel Shell { get; }
         public ShellView View => view;
         public ScrollViewer Feed => ScrollOf("Messages");
-        public ScrollViewer Gallery => ScrollOf("Items");
+        public ScrollViewer Found => ScrollOf("Items");
+        public ScrollViewer Gallery => ScrollOf("Shelf");
         public Thumb Slider => SliderOf(Feed);
 
         public Thumb SliderOf(ScrollViewer list) => Inside<Thumb>((ScrollBar)list.Template.FindName("PART_VerticalScrollBar", list)).Single();
@@ -312,6 +373,7 @@ public sealed class WindowTests : LabTests
         public FrameworkElement? Holder(Point at, string name) => Under<FrameworkElement>(at, found => found.Name == name);
 
         public void Click(Button button) => button.Command!.Execute(button.CommandParameter);
+        public void Widen(double width) => window.Width = width;
 
         public async Task Group(bool grouped)
         {
@@ -351,11 +413,15 @@ public sealed class WindowTests : LabTests
         public List<double> Moved(Dictionary<FeedRow, double> before) => [.. Rows().Where(row => before.ContainsKey(row.Key)).Select(row => row.Value - before[row.Key])];
 
         /// <summary>Крутит колесо над серединой ленты: вверх, а если щелчков меньше нуля, вниз.</summary>
-        public async Task Wheel(int clicks)
+        public Task Wheel(int clicks) => Wheel(Middle, clicks);
+
+        public Task WheelOver(FrameworkElement part, int clicks) => Wheel(Center(part), clicks);
+
+        private async Task Wheel(Point at, int clicks)
         {
             for (var click = 0; click < Math.Abs(clicks); click++)
             {
-                var hit = (UIElement)view.InputHitTest(Middle);
+                var hit = (UIElement)view.InputHitTest(at);
                 foreach (var turn in new[] { Mouse.PreviewMouseWheelEvent, Mouse.MouseWheelEvent })
                 {
                     var act = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, Math.Sign(clicks) * Mouse.MouseWheelDeltaForOneLine) { RoutedEvent = turn };

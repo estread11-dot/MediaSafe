@@ -13,22 +13,20 @@ public enum ThemeChoice
     System,
 }
 
+/// <summary>
+/// Порядок в галерее. По типу было до версии 1.6, когда всё лежало вперемешку. Теперь это то же, что по дате, а само
+/// слово осталось: иначе программа не прочитала бы прежние настройки.
+/// </summary>
 public enum SortBy { Date, Name, Type, Size }
 
-/// <summary>Как показывать материалы.</summary>
-public enum ShelfView
-{
-    /// <summary>Лента, как в чате Telegram: новое внизу.</summary>
-    Feed,
-
-    /// <summary>Галерея: плитки с миниатюрами.</summary>
-    Tiles,
-
-    List,
-}
-
 /// <summary>Раздел на полосе слева: всё подряд или материалы одного вида.</summary>
-public enum Section { All, Photos, Videos, Music, Files, Notes }
+public enum Section
+{
+    All, Photos, Videos, Music, Files, Notes,
+
+    /// <summary>Ссылки из сообщений и подписей. На полосе их нет, только в сведениях.</summary>
+    Links,
+}
 
 /// <summary>Видео в ленте.</summary>
 public enum FeedVideo
@@ -93,9 +91,11 @@ public sealed record Options
     /// <summary>Через сколько минут без дела запирать архив. Ноль — не запирать.</summary>
     public int LockAfterMinutes { get; set; } = 15;
 
-    public ShelfView View { get; set; }
     public SortBy Sort { get; set; }
     public bool SortBackwards { get; set; }
+
+    /// <summary>Фото и видео в галерее идут строками, а не плитками.</summary>
+    public bool GalleryAsList { get; set; }
 
     /// <summary>Снимки, добавленные вместе, показывать одним альбомом. Иначе каждый идёт отдельным сообщением.</summary>
     public bool GroupPictures { get; set; }
@@ -131,6 +131,18 @@ public sealed record Options
 
     /// <summary>Папки на компьютере. Null, пока пользователь их не завёл.</summary>
     public FolderOptions? Folders { get; set; }
+
+    /// <summary>Где лежат открытые видео. Пусто — в личной папке пользователя.</summary>
+    public string TrustedRoot { get; set; } = "";
+
+    /// <summary>О том, что открытые файлы видны всем, уже сказано.</summary>
+    public bool TrustExplained { get; set; }
+
+    /// <summary>Следующее видео скачивается заранее, пока смотрят это.</summary>
+    public bool NextAhead { get; set; } = true;
+
+    /// <summary>Самой узнавать, нет ли новой версии. Ставится она только по нажатию.</summary>
+    public bool CheckUpdates { get; set; } = true;
 
     /// <summary>Пользователь отказался от страховки, и предлагать её больше не надо.</summary>
     public bool NoInsurance { get; set; }

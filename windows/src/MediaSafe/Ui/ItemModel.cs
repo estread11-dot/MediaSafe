@@ -22,17 +22,35 @@ public enum ItemState
     Missing,
 }
 
+/// <summary>Лежит ли видео на этом компьютере обычным файлом.</summary>
+public enum Trust
+{
+    None,
+
+    /// <summary>Скачивается или ждёт своей очереди.</summary>
+    Wanted,
+
+    Open,
+}
+
 /// <summary>Материал на экране: плитка или строка списка.</summary>
 public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id) : ObservableObject
 {
     private BitmapSource? picture;
     private string spoken = "";
+    private string? linkedText;
+    private IReadOnlyList<LinkRow> links = [];
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(Name), nameof(Heading), nameof(Caption), nameof(Comment), nameof(Length), nameof(About), nameof(Hint), nameof(Date), nameof(Size), nameof(IsMedia), nameof(Title), nameof(Detail))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(Name), nameof(Heading), nameof(Caption), nameof(Comment), nameof(Length), nameof(Clock), nameof(About), nameof(Hint), nameof(Date), nameof(Size), nameof(IsMedia), nameof(Title), nameof(Detail), nameof(Listed))]
     private ItemCard card = null!;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(About))] private string category = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsWaiting), nameof(Mark))] private ItemState state;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsWaiting), nameof(Mark), nameof(CanTrust))] private ItemState state;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanTrust), nameof(IsTrusted), nameof(TrustText))] private Trust trust;
+
+    /// <summary>Сколько уже скачано, от нуля до единицы.</summary>
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(TrustText))] private double trustPart;
+
     [ObservableProperty] private double fraction;
     [ObservableProperty] private bool isPicked;
 
@@ -60,12 +78,28 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
 
     public string Comment => Card.Comment;
 
+    /// <summary>Ссылки в сообщении или подписи.</summary>
+    public IReadOnlyList<LinkRow> Links
+    {
+        get
+        {
+            if (ReferenceEquals(linkedText, Card.Comment)) return links;
+            linkedText = Card.Comment;
+            return links = [.. Addresses.In(linkedText).Select(address => new LinkRow(this, address.Url, address.Host))];
+        }
+    }
+
+
     /// <summary>Подпись под плиткой: комментарий говорит больше, чем имя файла.</summary>
     public string Caption => Card.Comment.Length > 0 ? Card.Comment.ReplaceLineEndings(" ") : Card.Name;
 
     public string Glyph => IsNote ? "\uE8BD" : Glyphs.Of(Card.Type);
     public string Kind => IsNote ? "Сообщение" : Glyphs.Name(Card.Type);
     public string Length => Card.Seconds > 0 ? Words.Length(Card.Seconds) : "";
+
+    /// <summary>Длина на плитке галереи: минуты там из двух цифр, как в Telegram.</summary>
+    public string Clock => Length.IndexOf(':') == 1 ? "0" + Length : Length;
+
     public string Size => IsNote ? "" : Words.Size(Card.Size);
     public string Date => Words.Date(Card.Created);
     public string About => IsNote ? Category : Category.Length > 0 ? $"{Category}, {Size}" : Size;
@@ -105,7 +139,17 @@ public sealed partial class ItemModel(ThumbLoader loader, long chatId, string id
     /// <summary>Название в ленте. У песни расширение ни к чему.</summary>
     public string Title => Card.Comment.Length > 0 ? Caption : Card.Type == ItemType.Audio ? Path.GetFileNameWithoutExtension(Card.Name) : Card.Name;
 
+    public bool CanTrust => Card.Type == ItemType.Video && Trust == Trust.None && State != ItemState.Missing;
+    public bool IsTrusted => Trust != Trust.None;
+
+    /// <summary>Рядом со значком: сколько уже готово.</summary>
+    public string TrustText => Trust != Trust.Wanted ? "" : TrustPart > 0 ? $"{TrustPart * 100:0} %" : "в очереди";
+
     public string Detail => Length.Length > 0 ? $"{Length}, {Size}" : Size;
+
+    /// <summary>Вторая строка в галерее.</summary>
+    public string Listed => IsNote ? Date : $"{Detail}, {Date}";
+
     public bool IsWaiting => State is not ItemState.Stored;
 
     public string Mark => State switch

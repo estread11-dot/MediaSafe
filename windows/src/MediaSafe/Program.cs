@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using MediaSafe.Storage;
+using MediaSafe.Work;
 
 namespace MediaSafe;
 
@@ -10,8 +11,22 @@ public static partial class Program
     /// <summary>Просит работающую программу закрыться и ждёт её. Так поступают установщик и удаление.</summary>
     public const string QuitFlag = "--quit";
 
+    /// <summary>Сколько открытых видео лежит на диске: ответ в коде завершения. Спрашивает удаление программы.</summary>
+    public const string CountOpenedFlag = "--opened";
+
+    /// <summary>Стирает открытые видео. В коде завершения, сколько стереть не вышло.</summary>
+    public const string EraseOpenedFlag = "--erase-opened";
+
     [STAThread]
-    public static void Main(string[] args) => Start(new Launch(), args.Contains(QuitFlag));
+    public static int Main(string[] args)
+    {
+        if (args.Contains(CountOpenedFlag) || args.Contains(EraseOpenedFlag)) return Math.Min(MostCounted, Trusted.CountLeft(AppPaths.Default.Trusted, new WindowsCipher(), args.Contains(EraseOpenedFlag)));
+        Start(new Launch(), args.Contains(QuitFlag));
+        return 0;
+    }
+
+    /// <summary>Больше в коде завершения не говорится: дальше начинаются коды сбоев Windows.</summary>
+    private const int MostCounted = 200;
 
     /// <summary>Запускает программу или, если она уже работает с теми же данными, показывает её окно.</summary>
     public static void Start(Launch launch, bool quit)

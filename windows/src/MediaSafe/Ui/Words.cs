@@ -27,6 +27,7 @@ public static class Words
     public static string Videos(long number) => Count(number, "видео", "видео", "видео");
     public static string Songs(long number) => Count(number, "аудиофайл", "аудиофайла", "аудиофайлов");
     public static string Notes(long number) => Count(number, "сообщение", "сообщения", "сообщений");
+    public static string Links(long number) => Count(number, "ссылка", "ссылки", "ссылок");
     public static string Members(long number) => Count(number, "участник", "участника", "участников");
 
     public static string Size(long bytes)

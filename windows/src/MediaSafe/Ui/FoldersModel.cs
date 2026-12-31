@@ -66,16 +66,19 @@ public sealed partial class FoldersModel : DialogModel
     {
         // В выбранной папке могут лежать чужие вещи, поэтому свои складываем в отдельную.
         var place = string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)), AppInfo.Name, StringComparison.OrdinalIgnoreCase) ? folder : Path.Combine(folder, AppInfo.Name);
-        Error = Places.Refusal(place) ?? "";
+        Error = Refusal(place);
         if (Error.Length > 0) return;
         Root = place;
         if (IsOn) TurnOn();
     }
 
+    private string Refusal(string place) =>
+        Places.Refusal(place) ?? Places.Clash(place, engine.Trusted.Root, "Здесь лежат открытые видео, и программа стала бы их снова шифровать. Выберите другую папку.") ?? "";
+
     [RelayCommand]
     private void TurnOn()
     {
-        Error = Places.Refusal(Root) ?? "";
+        Error = Refusal(Root);
         if (Error.Length > 0) return;
         try
         {

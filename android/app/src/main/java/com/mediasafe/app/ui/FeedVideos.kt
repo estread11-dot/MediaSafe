@@ -61,7 +61,7 @@ class FeedVideos(private val model: AppModel) {
         val keys = wanted.map { it.key }.toSet()
         playing.keys.filter { it !in keys }.forEach(::close)
         for (tile in wanted) if (tile.key !in playing) try {
-            playing[tile.key] = Movie(model.app, model.engine.originals.open(tile.chatId, tile.item), places[tile.key] ?: 0, muted = true, room = 6).apply { isLooping = true }
+            playing[tile.key] = Movie(model.app, model.engine.play(tile.chatId, tile.item), places[tile.key] ?: 0, muted = true, room = 6).apply { isLooping = true }
         } catch (_: IOException) {
             // Архив заперли в ту же секунду.
         }
@@ -70,7 +70,7 @@ class FeedVideos(private val model: AppModel) {
     private suspend fun fits(tile: Tile): Boolean {
         val mode = model.engine.options.state.value.feedVideo
         if (mode == FeedVideo.PICTURE) return false
-        if (withContext(Dispatchers.IO) { model.engine.originals.isHere(tile.item) }) return true
+        if (model.engine.trusted.state.value[tile.item.id]?.ready == true || withContext(Dispatchers.IO) { model.engine.originals.isHere(tile.item) }) return true
         // Тяжёлые видео ради картинки в ленте не скачиваются.
         if (tile.item.size > LARGEST || model.engine.catalog.find(tile.chatId)?.hasOriginal(tile.item) != true) return false
         return mode == FeedVideo.ALWAYS || !model.app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
@@ -123,10 +123,14 @@ class FeedVideos(private val model: AppModel) {
     }
 }
 
-/** Видео внутри сообщения: закрывает собой миниатюру, а сверху показывает, сколько осталось, и звук. */
+/**
+ * Видео внутри сообщения: закрывает собой миниатюру, а сверху показывает, сколько осталось, и звук.
+ *
+ * @param whole показать целиком. Иначе лишнее по краям обрезается.
+ */
 @OptIn(UnstableApi::class)
 @Composable
-fun BoxScope.MiniVideo(videos: FeedVideos, tile: Tile, movie: Movie) {
+fun BoxScope.MiniVideo(videos: FeedVideos, tile: Tile, movie: Movie, whole: Boolean = false) {
     LaunchedEffect(movie) {
         while (true) {
             movie.look()
@@ -134,9 +138,10 @@ fun BoxScope.MiniVideo(videos: FeedVideos, tile: Tile, movie: Movie) {
             delay(250)
         }
     }
-    Box(Modifier.fillMaxSize().clipToBounds()) {
+    Box(Modifier.fillMaxSize().clipToBounds(), Alignment.Center) {
+        val ratio = movie.size.run { if (width > 0 && height > 0) width * pixelWidthHeightRatio / height else tile.ratio }
         // Пока первого кадра нет, видна миниатюра под ним.
-        AndroidView({ TextureView(it) }, Modifier.covering(movie.size.run { if (width > 0 && height > 0) width * pixelWidthHeightRatio / height else tile.ratio }).alpha(if (movie.hasFrame) 1f else 0f), update = movie::showOn)
+        AndroidView({ TextureView(it) }, (if (whole) Modifier.fitting(ratio) else Modifier.covering(ratio)).alpha(if (movie.hasFrame) 1f else 0f), update = movie::showOn)
     }
     Row(
         Modifier.align(Alignment.TopStart).padding(6.dp).clip(CircleShape).background(Color(0x73000000)).clickable(role = Role.Button) { videos.toggleSound(tile.key) }.padding(9.dp, 4.dp),

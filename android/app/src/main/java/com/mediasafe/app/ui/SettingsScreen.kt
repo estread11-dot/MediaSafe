@@ -59,6 +59,7 @@ enum class OptionsPage(val title: String, val note: String) {
     DATA("Данные и память", "Видео в ленте, копии на телефоне"),
     FOLDERS("Папки с чатами", "Какие вкладки показывать"),
     DEVICES("Устройства", "Подключить другой телефон"),
+    UPDATES("Обновления", "Новые версии приложения"),
 }
 
 /** Настройки: вкладка внизу, как в Telegram. */
@@ -68,7 +69,7 @@ fun SettingsScreen(model: AppModel) {
     val activity = LocalActivity.current
     StatusIcons(!skin.dark, !skin.dark)
     Box(Modifier.fillMaxSize().background(skin.ground)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 96.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(model.settingsPlace).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 96.dp)) {
             val ready = signIn as? SignIn.Ready
             val name = ready?.name?.ifBlank { null } ?: "Telegram"
             Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(24.dp, 26.dp, 24.dp, 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -80,6 +81,7 @@ fun SettingsScreen(model: AppModel) {
                 for ((page, icon, tint) in listOf(
                     Triple(OptionsPage.CHATS, R.drawable.ic_note, Tints.Orange), Triple(OptionsPage.PRIVACY, R.drawable.ic_lock, Tints.Green), Triple(OptionsPage.DATA, R.drawable.ic_storage, Tints.Sky),
                     Triple(OptionsPage.FOLDERS, R.drawable.ic_folder, Tints.Teal), Triple(OptionsPage.DEVICES, R.drawable.ic_devices, Tints.Red),
+                    Triple(OptionsPage.UPDATES, R.drawable.ic_save, Tints.Grey),
                 )) CardRow(icon, tint, page.title, page.note) { model.open(Screen.Options(page)) }
             }
             Card {
@@ -119,6 +121,7 @@ fun OptionsScreen(model: AppModel, page: OptionsPage) {
                 OptionsPage.DATA -> DataPage(model, options)
                 OptionsPage.FOLDERS -> FoldersPage(model, options)
                 OptionsPage.DEVICES -> DevicesPage(model)
+                OptionsPage.UPDATES -> UpdatesPage(model, options)
             }
         }
     }
@@ -180,6 +183,17 @@ private fun DataPage(model: AppModel, options: Options) {
     val used by produceState("", turn, options.cacheLimit) { value = "Сейчас занято " + Words.size(withContext(Dispatchers.IO) { engine.cache.size() }) }
     Card { Choices(R.drawable.ic_video, "Видео в ленте", FeedVideo.entries, options.feedVideo, { listOf("Играют по Wi-Fi", "Играют всегда", "Только картинка")[it.ordinal] }) { video -> engine.options.update { it.copy(feedVideo = video) } } }
     Hint("Сами играют видео не больше 50 МБ, без звука. Те, что уже есть на телефоне, играют и без интернета.")
+    Card {
+        Toggle("Скачивать следующее видео заранее", "Пока вы смотрите одно, следующее уже скачивается, и листать можно без ожидания.", options.nextAhead) { on -> engine.options.update { it.copy(nextAhead = on) } }
+        if (options.nextAhead) Toggle("И по мобильной сети", "Если выключено, заранее скачивается только по Wi-Fi. Видео, которым вы доверяете, тоже его подождут.", options.nextAheadMobile) { on -> engine.options.update { it.copy(nextAheadMobile = on) } }
+    }
+    val trusted by engine.trusted.state.collectAsStateWithLifecycle()
+    if (trusted.isNotEmpty()) {
+        val opened by produceState("", trusted) { value = withContext(Dispatchers.IO) { engine.trusted.onDisk() }.let { (count, size) -> "${Words.videos(count)}, ${Words.size(size)}" } }
+        Caption("Открытые видео")
+        Card { CardRow(R.drawable.ic_lock_open, Tints.Green, "Удалить открытые видео", opened) { model.eraseOpened() } }
+        Hint("Это видео, которым вы доверяете. Они лежат внутри приложения без шифрования, в галерее и файловых менеджерах их не видно.")
+    }
     Caption("Копии на этом телефоне")
     Card {
         Choices(R.drawable.ic_storage, "Отвести под них", listOf(200L shl 20, 500L shl 20, 1L shl 30, 2L shl 30, 5L shl 30, 10L shl 30), options.cacheLimit, Words::size) { limit -> engine.options.update { it.copy(cacheLimit = limit) } }
@@ -209,6 +223,18 @@ private fun DevicesPage(model: AppModel) {
     Card { CardRow(R.drawable.ic_qr, Tints.Sky, "Подключить другой телефон", "Он прочитает код с этого экрана, и набирать ничего не придётся") { model.ask(Dialog.Link) } }
     Hint("На втором телефоне откройте МедиаСейф, нажмите «Подключить к компьютеру» и наведите камеру на код.")
     Card { CardRow(R.drawable.ic_key, Tints.Orange, "Файл с ключом для компьютера", "Компьютер откроет архив этим файлом и паролем") { model.ask(Dialog.Recovery) } }
+}
+
+@Composable
+private fun UpdatesPage(model: AppModel, options: Options) {
+    val found by model.app.updates.found.collectAsStateWithLifecycle()
+    val release = found
+    Card {
+        if (release != null) CardRow(R.drawable.ic_save, Tints.Sky, "Обновить до ${release.number}", ink = skin.link) { model.ask(Dialog.Update(release)) }
+        CardRow(R.drawable.ic_search, Tints.Green, "Проверить обновления", model.updateState) { model.checkUpdates() }
+    }
+    Card { Toggle("Проверять самому", "Дважды в день приложение спрашивает у GitHub, не вышла ли новая версия.", options.checkUpdates) { on -> model.engine.options.update { it.copy(checkUpdates = on) } } }
+    Hint("О вас и об архиве при этом ничего не передаётся. Новая версия ставится, только когда вы нажмёте «Обновить» и согласитесь ещё раз в окошке Android.")
 }
 
 @Composable

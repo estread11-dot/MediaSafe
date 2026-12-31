@@ -49,6 +49,15 @@ public abstract partial class PlaceRow(long chatId) : ObservableObject
     /// <summary>Последний снимок: его крошечная картинка видна перед словами.</summary>
     [ObservableProperty] private ItemModel? picture;
 
+    /// <summary>Сколько видео отсюда лежит открытыми или стоит в очереди.</summary>
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasOpened), nameof(OpenedText))] private int opened;
+
+    /// <summary>Есть видео, которым ещё не доверяют.</summary>
+    [ObservableProperty] private bool canTrust;
+
+    public bool HasOpened => Opened > 0;
+    public string OpenedText => $"Удалить открытые видео ({Opened})";
+
     public long ChatId { get; } = chatId;
     public virtual bool IsGroup => false;
 }
@@ -80,10 +89,22 @@ public sealed partial class HeadingRow : ObservableObject
     [ObservableProperty] private string text = "";
 }
 
+/// <summary>Ссылка в галерее: сайт, сам адрес и сообщение, из которого она.</summary>
+public sealed record LinkRow(ItemModel Item, string Url, string Site)
+{
+    public string Letter => Glyphs.Initial(Site);
+    public System.Windows.Media.Brush Fill => Glyphs.Circle(Site);
+
+    /// <summary>Что написано рядом со ссылкой. Пусто, если кроме неё ничего нет.</summary>
+    public string Around => Item.Comment.Trim() is var text && text.Length <= Url.Length ? "" : text.ReplaceLineEndings(" ");
+
+    public string When => Item.Date;
+
+    public override string ToString() => Url;
+}
+
 /// <summary>Ряд плиток.</summary>
 public sealed partial class TileRow : ObservableObject
 {
     [ObservableProperty] private IReadOnlyList<ItemModel> items = [];
-    [ObservableProperty] private int columns = 1;
-    [ObservableProperty] private double pictureHeight = 120;
 }

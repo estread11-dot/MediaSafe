@@ -19,7 +19,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import com.mediasafe.app.crypto.SealedReader
+import com.mediasafe.app.crypto.Reader
 import java.io.IOException
 
 /**
@@ -40,7 +40,7 @@ class MovieUnreadableException : IOException("Запись не проигрыв
  * @param room сколько мегабайт готовить заранее.
  */
 @OptIn(UnstableApi::class)
-class Movie(context: Context, private val reader: SealedReader, from: Long, muted: Boolean, play: Boolean = true, room: Int = 32) {
+class Movie(context: Context, private val reader: Reader, from: Long, muted: Boolean, play: Boolean = true, room: Int = 32) {
     /** Почему не вышло. */
     var trouble by mutableStateOf<IOException?>(null)
         private set

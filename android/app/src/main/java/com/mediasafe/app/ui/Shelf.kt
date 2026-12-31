@@ -1,9 +1,10 @@
 package com.mediasafe.app.ui
 
 import com.mediasafe.app.R
-import com.mediasafe.app.storage.Options
 import com.mediasafe.app.storage.Section
 import com.mediasafe.app.storage.SortBy
+import com.mediasafe.app.vault.Address
+import com.mediasafe.app.vault.Addresses
 import com.mediasafe.app.vault.Archive
 import com.mediasafe.app.vault.Held
 import com.mediasafe.app.vault.ItemCard
@@ -30,10 +31,56 @@ data class Tile(val chatId: Long, val held: Held<ItemCard>, val category: String
     val caption: String get() = item.comment.ifEmpty { item.name }.replace('\n', ' ')
 }
 
-/** Ряд на экране: заголовок или материал. */
-sealed interface ShelfRow {
-    data class Heading(val text: String) : ShelfRow
-    data class Item(val tile: Tile) : ShelfRow
+/** Вкладка в сведениях, как в профиле Telegram. */
+enum class InfoTab(val title: String) { MEDIA("Медиа"), FILES("Файлы"), LINKS("Ссылки"), MUSIC("Музыка"), NOTES("Сообщения") }
+
+/** Ссылка из сообщения или подписи. */
+data class LinkRow(val tile: Tile, val address: Address, val number: Int) {
+    val key get() = "${tile.key}#$number"
+
+    /** Что написано рядом со ссылкой. Пусто, если кроме неё ничего нет. */
+    val around get() = tile.item.comment.trim().takeIf { it.length > address.url.length }?.replace('\n', ' ').orEmpty()
+}
+
+/** Что лежит во вкладках сведений о группе или категории. */
+class Contents(private val tiles: Map<InfoTab, List<Tile>>, val links: List<LinkRow>) {
+    fun of(tab: InfoTab): List<Tile> = tiles[tab].orEmpty()
+    fun count(tab: InfoTab): Int = if (tab == InfoTab.LINKS) links.size else of(tab).size
+
+    /** Вкладки, в которых что-то есть. */
+    val tabs = InfoTab.entries.filter { count(it) > 0 }
+
+    /** «196 фотографий, 6 видео»: стоит под названием, пока открыта вкладка. */
+    fun words(tab: InfoTab): String = when (tab) {
+        InfoTab.MEDIA -> of(tab).count { it.item.type == ItemType.VIDEO }.let { videos ->
+            listOfNotNull(Words.photos(count(tab) - videos).takeIf { count(tab) > videos }, Words.videos(videos).takeIf { videos > 0 }).joinToString(", ")
+        }
+        InfoTab.FILES -> Words.files(count(tab))
+        InfoTab.LINKS -> Words.links(count(tab))
+        InfoTab.MUSIC -> Words.songs(count(tab))
+        InfoTab.NOTES -> Words.notes(count(tab))
+    }
+
+    companion object {
+        /** @param category номер категории, пустая строка — без категории, null — вся группа. */
+        fun of(archive: Archive, category: String?, sort: SortBy, backwards: Boolean): Contents {
+            val order: Comparator<Tile> = when (sort) {
+                SortBy.DATE -> compareByDescending { it.item.created.toInstant() }
+                SortBy.NAME -> Comparator { a, b -> Shelves.naturally(a.title, b.title) }
+                SortBy.SIZE -> compareByDescending { it.item.size }
+            }
+            val all = Shelves.find(listOf(archive), archive.chatId, category, "").sortedWith(order.thenBy { it.item.id }).let { if (backwards) it.reversed() else it }
+            val links = all.flatMap { tile -> Addresses.find(tile.item.comment).mapIndexed { i, address -> LinkRow(tile, address, i) } }
+            return Contents(all.groupBy { it.item.section.tab }, links)
+        }
+    }
+}
+
+private val Section.tab get() = when (this) {
+    Section.PHOTOS, Section.VIDEOS -> InfoTab.MEDIA
+    Section.MUSIC -> InfoTab.MUSIC
+    Section.NOTES -> InfoTab.NOTES
+    Section.FILES, Section.ALL -> InfoTab.FILES
 }
 
 val ItemType.icon get() = when (this) {
@@ -89,31 +136,6 @@ object Shelves {
                 if (fits) tile else null
             }
         }
-    }
-
-    /** То же самое плитками или строками. */
-    fun lay(archives: List<Archive>, chatId: Long?, category: String?, search: String, options: Options, section: Section = Section.ALL, today: LocalDate = LocalDate.now()): List<ShelfRow> {
-        val found = find(archives, chatId, category, search, section, today)
-        val order: Comparator<Tile> = when (options.sort) {
-            SortBy.DATE -> compareByDescending { it.item.created.toInstant() }
-            SortBy.NAME -> Comparator { a, b -> naturally(a.item.name, b.item.name) }
-            SortBy.TYPE -> compareBy<Tile> { it.item.section }.thenByDescending { it.item.created.toInstant() }
-            SortBy.SIZE -> compareByDescending { it.item.size }
-        }
-        val sorted = found.sortedWith(order.thenBy { it.item.id }).let { if (options.sortBackwards) it.reversed() else it }
-        val rows = ArrayList<ShelfRow>(sorted.size + 12)
-        var group = ""
-        for (tile in sorted) {
-            val text = when (options.sort) {
-                SortBy.DATE -> Words.month(tile.item.created, today)
-                SortBy.TYPE -> tile.item.kind
-                else -> ""
-            }
-            if (text != group) rows += ShelfRow.Heading(text)
-            group = text
-            rows += ShelfRow.Item(tile)
-        }
-        return rows
     }
 
     /** «Лиса 9» раньше «Лиса 10»: числа сравниваются как числа. */

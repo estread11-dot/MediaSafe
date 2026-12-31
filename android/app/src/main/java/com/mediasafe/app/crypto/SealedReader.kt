@@ -1,6 +1,5 @@
 package com.mediasafe.app.crypto
 
-import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -27,7 +26,7 @@ class SourceException(cause: Exception) : IOException(cause)
  * Расшифровывает оригинал с любого места, не читая остального. Каждый кусок проверяется до того, как его
  * увидят плеер или просмотрщик. Если оригинал разрезан на части, они выглядят одним целым.
  */
-class SealedReader(private val sources: List<SegmentSource>, key: ByteArray, private val bound: (Int) -> ByteArray) : Closeable {
+class SealedReader(private val sources: List<SegmentSource>, key: ByteArray, private val bound: (Int) -> ByteArray) : Reader {
     private val key = key.copyOf()
     private val starts = LongArray(sources.size)
     private val channels = arrayOfNulls<Part>(sources.size)
@@ -36,11 +35,11 @@ class SealedReader(private val sources: List<SegmentSource>, key: ByteArray, pri
     private var closed = false
 
     /** Размер открытых данных. */
-    val length: Long
+    override val length: Long
 
     /** Почему не вышло прочитать в последний раз: плеер причину не передаёт, поэтому её помнит читатель. */
     @Volatile
-    var failure: IOException? = null
+    override var failure: IOException? = null
         private set
 
     init {
@@ -56,7 +55,7 @@ class SealedReader(private val sources: List<SegmentSource>, key: ByteArray, pri
 
     /** Сколько байт прочитано. Минус один, если дальше ничего нет. */
     @Synchronized
-    fun read(position: Long, target: ByteArray, offset: Int, count: Int): Int {
+    override fun read(position: Long, target: ByteArray, offset: Int, count: Int): Int {
         if (closed) throw IOException("closed")
         if (position >= length) return -1
         if (count == 0) return 0

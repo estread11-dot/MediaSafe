@@ -104,6 +104,48 @@ public sealed class PlayerTests : LabTests
         shell.Dispose();
     });
 
+    [Fact]
+    public Task The_next_video_is_ready_before_it_is_opened() => OnScreen(async () =>
+    {
+        var (device, _, shell) = await Filled("1.mp4", "2.mp4", "3.mp4");
+        var videos = Items(shell);
+        bool IsHere(int number) => device.Engine.Originals.IsHere(videos[number].Card);
+        device.Engine.Cache.Clear();
+        shell.OpenItemCommand.Execute(videos[0]);
+        await Until(() => shell.Viewer!.Player!.IsMoving, "первое видео идёт");
+        await Until(() => IsHere(0) && IsHere(1), "второе скачано заранее");
+        Assert.False(IsHere(2));
+
+        // Листают назад, и готовится то, что с той стороны.
+        shell.CloseViewer();
+        device.Engine.Cache.Clear();
+        shell.OpenItemCommand.Execute(videos[2]);
+        await Until(() => IsHere(1), "у последнего рядом только предыдущее");
+        shell.Viewer!.PreviousCommand.Execute(null);
+        await Until(() => IsHere(0), "и дальше в ту же сторону");
+
+        // Выключено, и скачивается только то, что смотрят.
+        shell.CloseViewer();
+        device.Engine.Options.Update(options => options with { NextAhead = false });
+        device.Engine.Cache.Clear();
+        shell.OpenItemCommand.Execute(videos[0]);
+        await Until(() => shell.Viewer!.Player!.IsMoving, "первое видео снова идёт");
+        await Task.Delay(1500);
+        Assert.False(IsHere(1));
+
+        // Закрыли просмотр, и запас больше не нужен.
+        shell.CloseViewer();
+        device.Engine.Options.Update(options => options with { NextAhead = true });
+        device.Engine.Cache.Clear();
+        Cloud.DownloadTime = TimeSpan.FromMilliseconds(300);
+        shell.OpenItemCommand.Execute(videos[0]);
+        shell.CloseViewer();
+        Cloud.DownloadTime = TimeSpan.Zero;
+        await Task.Delay(1200);
+        Assert.False(IsHere(1));
+        shell.Dispose();
+    });
+
     /// <summary>Загружают сразу много видео: каждое новое не должно заводить видеокарту ещё и в ленте.</summary>
     [Fact]
     public Task While_files_are_being_encrypted_new_videos_do_not_start_in_the_feed() => OnScreen(async () =>

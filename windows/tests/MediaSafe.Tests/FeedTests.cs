@@ -75,15 +75,14 @@ public sealed class FeedTests : LabTests
         Assert.True(shell.IsFeed);
         Assert.Equal($"[2 января {year - 1}] давно [26 декабря] а [27 декабря] б в", Look(shell));
         var last = (MessageRow)shell.Feed.Rows[^1];
-        Assert.Equal(("21:30", new DateTime(year, 12, 27), "Мой архив"), (last.Time, last.Day, last.Emblem!.Name));
+        Assert.Equal(("21:30", new DateTime(year, 12, 27)), (last.Time, last.Day));
         Assert.Empty(shell.Rows);
 
-        // Тот же архив галереей: там свой порядок, по дате съёмки.
-        shell.ToggleGalleryCommand.Execute(null);
-        Assert.Equal((ShelfView.Tiles, 0, false), (shell.View, shell.Feed.Rows.Count, shell.IsFeed));
-        Assert.Equal(4, shell.Rows.OfType<TileRow>().Sum(row => row.Items.Count));
-        shell.ToggleGalleryCommand.Execute(null);
-        Assert.Equal(7, shell.Feed.Rows.Count);
+        // Пока ищут, на месте ленты найденное, а потом она возвращается.
+        shell.Search = "jpg";
+        Assert.Equal((0, 3, false), (shell.Feed.Rows.Count, shell.Rows.OfType<ItemModel>().Count(), shell.IsFeed));
+        shell.Search = "";
+        Assert.Equal((7, 0, true), (shell.Feed.Rows.Count, shell.Rows.Count, shell.IsFeed));
     });
 
     [Fact]
@@ -122,12 +121,16 @@ public sealed class FeedTests : LabTests
         Assert.Equal("[2 января 2027] 0+1+2+3+4+5+6+7+8+9 10+11+видео подпись другая песня позже".Replace(DateTime.Today.Year == 2027 ? " 2027" : " нет", ""), Look(shell));
         var rows = shell.Feed.Rows.OfType<MessageRow>().ToList();
         Assert.Equal(["", "", "у реки", "", ""], rows.OfType<PictureRow>().Select(row => row.Caption));
-        // Над каждым сообщением стоит его категория, а если её нет, то группа.
-        Assert.Equal(["Лисы", "Лисы", "Лисы", "Мой архив", "Мой архив", "Мой архив"], rows.Select(row => row.Emblem!.Name));
+        // В группе над сообщением видно, из какой оно категории. У остальных названия нет: имя самой группы и так наверху.
+        Assert.Equal(["Лисы", "Лисы", "Лисы", null, null, null], rows.Select(row => row.Emblem?.Name));
 
+        // А внутри категории её название лишнее.
         shell.Place = shell.Places.OfType<CategoryRow>().First();
         Assert.Equal(3, shell.Feed.Rows.OfType<MessageRow>().Count());
-        Assert.All(shell.Feed.Rows.OfType<MessageRow>(), row => Assert.Equal("Лисы", row.Emblem!.Name));
+        Assert.All(shell.Feed.Rows.OfType<MessageRow>(), row => Assert.Null(row.Emblem));
+        shell.Place = shell.Places[0];
+        Assert.Equal("Лисы", shell.Feed.Rows.OfType<MessageRow>().First().Emblem!.Name);
+        shell.Place = shell.Places.OfType<CategoryRow>().First();
 
         // Пришло новое: прежние сообщения остались теми же самыми, ничего не мигает.
         var before = shell.Feed.Rows.ToList();
@@ -156,9 +159,53 @@ public sealed class FeedTests : LabTests
                 }
                 Assert.Equal(layout.Height, layout.Places[^1].Bottom);
             }
-        Assert.Equal(new Rect(0, 0, 430, 323), Assert.Single(Mosaic.Lay([1.333], 430).Places));
-        var tall = Mosaic.Lay([0.5], 430);
-        Assert.Equal((215.0, 430.0), (tall.Width, tall.Height));
+    }
+
+    [Theory]
+    [InlineData(1.778, 242)]
+    [InlineData(1.333, 323)]
+    [InlineData(1, 430)]
+    // Вертикальные не шире и не уже остальных: по бокам у них размытый фон.
+    [InlineData(0.75, 430)]
+    [InlineData(0.5625, 430)]
+    [InlineData(0.2, 430)]
+    // Панорама не превращается в полоску.
+    [InlineData(8, 100)]
+    public void Single_pictures_are_all_of_the_same_width(double ratio, double height) =>
+        Assert.Equal(new Rect(0, 0, 430, height), Assert.Single(Mosaic.Lay([ratio], 430).Places));
+
+    [Fact]
+    public Task Single_pictures_are_shown_whole_and_albums_fill_their_places() => OnScreen(async () =>
+    {
+        var (device, chat) = await NewArchive();
+        for (var i = 0; i < 3; i++) Put(device, chat, $"{i}.mp4", $"2027-01-02 10:00:0{i}", width: 1080, height: 1920);
+        var shell = Open(device);
+        Assert.All(shell.Feed.Rows.OfType<PictureRow>(), row => Assert.Equal((430.0, 430.0, true), (row.Width, row.Height, row.Tiles.Single().IsWhole)));
+        shell.GroupsPictures = true;
+        Assert.All(shell.Feed.Rows.OfType<PictureRow>().Single().Tiles, tile => Assert.False(tile.IsWhole));
+    });
+
+    [Fact]
+    public void The_background_beside_a_tall_picture_is_its_own_blurred_copy()
+    {
+        // Верх красный, низ голубой: размытая копия крошечная, но верх и низ у неё того же цвета, а посередине они смешались.
+        var jpeg = FakePapers.OnStage(() => FakePapers.Save(new JpegBitmapEncoder { QualityLevel = 100 }, 270, 480, stage =>
+        {
+            stage.DrawRectangle(Brushes.Red, null, new Rect(0, 0, 270, 240));
+            stage.DrawRectangle(Brushes.SkyBlue, null, new Rect(0, 240, 270, 240));
+        }));
+        var blurred = Media.Photos.Blur(Media.Photos.Thumb(jpeg, 0)!);
+        Assert.Equal((27, 48, true), (blurred.PixelWidth, blurred.PixelHeight, blurred.IsFrozen));
+        var (top, middle, bottom) = (Point(2), Point(24), Point(45));
+        Assert.True(top.Red > 230 && top.Blue < 30 && bottom.Blue > 220 && bottom.Red < 150, $"{top} {bottom}");
+        Assert.InRange(middle.Blue, 70, 190);
+
+        (int Red, int Blue) Point(int row)
+        {
+            var pixel = new byte[4];
+            blurred.CopyPixels(new Int32Rect(13, row, 1, 1), pixel, 4, 0);
+            return (pixel[2], pixel[0]);
+        }
     }
 
     [Fact]
@@ -172,7 +219,7 @@ public sealed class FeedTests : LabTests
         var shell = Open(device);
         FeedRow? shown = null;
         shell.Feed.Revealed += row => shown = row;
-        shell.ToggleGalleryCommand.Execute(null);
+        shell.Search = "лето";
 
         shell.OpenCalendarCommand.Execute(null);
         var calendar = Assert.IsType<CalendarModel>(asked[^1]);

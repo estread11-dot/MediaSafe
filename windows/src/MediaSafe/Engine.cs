@@ -35,7 +35,8 @@ public sealed class Engine
 
     /// <param name="partSize">Размер части оригинала. Другой нужен только тестам.</param>
     /// <param name="cost">Тяжесть подбора пароля. Другая нужна только тестам.</param>
-    public Engine(AppPaths paths, ITdTransport transport, IMediaProbe probe, ICipher cipher, TimeProvider time, long partSize = SealedFormat.PartSize, PasswordCost? cost = null)
+    /// <param name="updates">Откуда узнавать о новых версиях. Другое нужно только тестам и учебному режиму.</param>
+    public Engine(AppPaths paths, ITdTransport transport, IMediaProbe probe, ICipher cipher, TimeProvider time, long partSize = SealedFormat.PartSize, PasswordCost? cost = null, Func<OptionsStore, Updates>? updates = null)
     {
         this.time = time;
         looking = new Bell(time);
@@ -59,7 +60,9 @@ public sealed class Engine
         Originals = new Originals(Keys, Catalog, Outbox, Cache, Depot);
         Importer = new Importer(Keys, Packer, Twins, Outbox, new Ledger(paths.Import));
         Saver = new Saver(Originals);
+        Trusted = new Trusted(paths.Trusted, paths.Opened, cipher, Options, Keys, Catalog, Saver, Cache, time);
         Reserve = new Reserve(Catalog, Account, Chats, Depot, Synchronizer, time);
+        Updates = updates?.Invoke(Options) ?? new Updates(paths.Update, Options, time);
         Folders = new Folders(this, new FolderBook(paths.Folders), time);
         Folders.Follow();
         Papers = new Wallpapers(Options, new PaperStore(paths.Papers, cipher), new Backgrounds(td, Account));
@@ -115,6 +118,7 @@ public sealed class Engine
         }
         looking.Ring();
         Folders?.Wake();
+        Trusted.OnLock();
     }
 
     public OptionsStore Options { get; }
@@ -137,6 +141,13 @@ public sealed class Engine
     public Originals Originals { get; }
     public Importer Importer { get; }
     public Saver Saver { get; }
+
+    /// <summary>Видео, которые лежат на диске обычными файлами.</summary>
+    public Trusted Trusted { get; }
+
+    /// <summary>Новые версии программы.</summary>
+    public Updates Updates { get; }
+
     public Wallpapers Papers { get; }
     public Reserve Reserve { get; }
     public Folders Folders { get; }
@@ -163,6 +174,8 @@ public sealed class Engine
             Task.Run(() => FetchPapers(stopping.Token)),
             Task.Run(() => Reserve.Run(stopping.Token)),
             Task.Run(() => Folders.Run(stopping.Token)),
+            Task.Run(() => Trusted.Run(stopping.Token)),
+            Task.Run(() => Updates.Run(stopping.Token)),
             Task.Run(() => SaveCatalog(stopping.Token)));
     }
 
@@ -171,6 +184,9 @@ public sealed class Engine
 
     /// <summary>Посмотреть группы прямо сейчас.</summary>
     public void Look() => looking.Ring();
+
+    /// <summary>Видео или звук для плеера: открытый файл, если ему доверяют, а иначе расшифровка по ходу дела.</summary>
+    public Stream Play(long chatId, ItemCard item) => Trusted.TryOpen(item) ?? Originals.Open(chatId, item);
 
     /// <summary>Добавляет группу в программу. Читается она с этой минуты, не раньше.</summary>
     public void Connect(ChatInfo chat)
@@ -293,6 +309,7 @@ public sealed class Engine
         await Chats.Promote(reserve, archive.Title).ConfigureAwait(false);
         Importer.Move(chatId, reserve);
         Outbox.Move(chatId, reserve);
+        Trusted.Move(chatId, reserve);
         // Прежняя группа не принимала файлы, и отправка сделала перерыв. В новую можно сразу.
         Uploader.Retry();
         var queued = Outbox.Items.Where(shipment => shipment.ChatId == reserve).SelectMany(shipment => shipment.Files).Select(file => file.Name).ToHashSet();
@@ -373,6 +390,7 @@ public sealed class Engine
         var arrived = Catalog.Find(chatId)?.Files ?? archive.Files;
         var late = MessagesOf(left).Concat(names.Where(arrived.ContainsKey).Select(name => arrived[name])).Except(messages).ToList();
         foreach (var name in names) if (DocName.Parse(name) is { } known) Cache.Forget(known);
+        await Trusted.Forget(video => video.Id == item.Id).ConfigureAwait(false);
         Catalog.Change(chatId, known => known with { Items = known.Items.Remove(item.Id), Files = known.Files.RemoveRange(names), Old = known.Old.RemoveRange(names) });
         if (late.Count > 0) await Depot.Delete(chatId, late).ConfigureAwait(false);
 

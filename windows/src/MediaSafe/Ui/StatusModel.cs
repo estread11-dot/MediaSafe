@@ -7,7 +7,7 @@ using MediaSafe.Work;
 
 namespace MediaSafe.Ui;
 
-public enum StatusAction { None, CancelImport, Retry, Rescue, Resume }
+public enum StatusAction { None, CancelImport, Retry, Rescue, Resume, CancelTrust, RetryTrust }
 
 /// <summary>Полоска над плитками: что программа делает сейчас.</summary>
 /// <param name="engine">Программа без окна.</param>
@@ -60,6 +60,10 @@ public sealed partial class StatusModel(Engine engine, Action<long> rescue) : Ob
                 UploadPhase.SignedOut => $"{Words.Files(shipments.Length)}. Нужно войти в Telegram.",
                 _ => Words.Files(shipments.Length),
             }, 100.0 * shipments.Sum(shipment => shipment.Sent) / Math.Max(1, shipments.Sum(shipment => shipment.Size)), trouble: view.Phase == UploadPhase.Broken);
+        else if (engine.Trusted.View is { Trouble: { } reason, Left: var stopped })
+            Show("Видео пока не открыть", $"Осталось {Words.Files(stopped)}. {Messages.Of(reason)}", 0, StatusAction.RetryTrust, trouble: true);
+        else if (engine.Trusted.View is { Left: > 0 and var left } trust)
+            Show(left == 1 ? "Сохраняю открытое видео" : $"Сохраняю открытые видео, осталось {left}", TitleOf(trust.Id), trust.Fraction * 100, StatusAction.CancelTrust);
         else if (engine.Folders.IsPaused && engine.Options.Current.Folders is not null)
             Show("Папки на паузе", "Новые файлы из них не шифруются.", 0, StatusAction.Resume);
         else if (engine.Folders.IsRootMissing)
@@ -79,6 +83,9 @@ public sealed partial class StatusModel(Engine engine, Action<long> rescue) : Ob
         return content is not null && archive.Items.TryGetValue(content, out var held) ? held.Card.IsNote ? "сообщение, " : $"«{held.Card.Name}», " : "";
     }
 
+    private string TitleOf(string id) =>
+        engine.Trusted.Find(id) is { } video && engine.Catalog.Find(video.ChatId)?.Items.GetValueOrDefault(id)?.Card is { } card ? $"«{card.Name}», {Words.Size(card.Size)}" : "";
+
     private void Show(string title, string text, double percent, StatusAction action = StatusAction.None, bool trouble = false) =>
         (Title, Text, Percent, Action, IsTrouble) = (title, text, percent, action, trouble);
 
@@ -92,6 +99,8 @@ public sealed partial class StatusModel(Engine engine, Action<long> rescue) : Ob
             engine.Importer.Cancel().Watch("Отмена");
         }
         else if (Action == StatusAction.Resume) engine.Folders.Pause(false);
+        else if (Action == StatusAction.CancelTrust) engine.Trusted.CancelQueue().Watch("Отмена открытых видео");
+        else if (Action == StatusAction.RetryTrust) engine.Trusted.Retry();
         else if (Action == StatusAction.Retry) engine.Uploader.Retry();
         else if (Action == StatusAction.Rescue && broken != 0) rescue(broken);
     }

@@ -61,7 +61,8 @@ object Photos {
             val source = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: throw PhotoUnreadableException()
             val scale = side.toFloat() / max(source.width, source.height)
             val matrix = Matrix().apply {
-                if (scale < 0.999f) postScale(scale, scale)
+                // Стороны делаются целыми, иначе крайний ряд точек закрашен не до конца и выглядит тёмной линией.
+                if (scale < 0.999f) postScale(sideOf(source.width, scale).toFloat() / source.width, sideOf(source.height, scale).toFloat() / source.height)
                 postConcat(upright(about.orientation))
             }
             if (matrix.isIdentity) return source
@@ -89,7 +90,36 @@ object Photos {
     fun shrink(picture: Bitmap, side: Int): Bitmap {
         val scale = side.toFloat() / max(picture.width, picture.height)
         if (scale >= 1) return picture
-        return Bitmap.createScaledBitmap(picture, (picture.width * scale).roundToInt().coerceAtLeast(1), (picture.height * scale).roundToInt().coerceAtLeast(1), true)
+        return Bitmap.createScaledBitmap(picture, sideOf(picture.width, scale), sideOf(picture.height, scale), true)
+    }
+
+    private fun sideOf(length: Int, scale: Float) = (length * scale).roundToInt().coerceAtLeast(1)
+
+    /** Крошечная размытая копия. Растянутая, она закрывает место по бокам высокой картинки, а весит несколько килобайт. */
+    fun blur(picture: Bitmap): Bitmap {
+        val small = shrink(picture, 48).let { if (it.config == Bitmap.Config.ARGB_8888) it else it.copy(Bitmap.Config.ARGB_8888, false) }
+        val (width, height) = small.width to small.height
+        var pixels = IntArray(width * height).also { small.getPixels(it, 0, width, 0, 0, width, height) }
+        repeat(3) { pixels = smear(smear(pixels, width, height, 1, width), height, width, width, 1) }
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Каждая точка становится средней из соседних в своём ряду. За краем повторяется крайняя. */
+    private fun smear(from: IntArray, length: Int, lines: Int, step: Int, nextLine: Int): IntArray {
+        val radius = 3
+        val to = IntArray(from.size)
+        for (line in 0 until lines) for (at in 0 until length) {
+            var (red, green, blue) = Triple(0, 0, 0)
+            for (near in -radius..radius) {
+                val color = from[line * nextLine + (at + near).coerceIn(0, length - 1) * step]
+                red += Color.red(color)
+                green += Color.green(color)
+                blue += Color.blue(color)
+            }
+            val count = radius * 2 + 1
+            to[line * nextLine + at * step] = Color.rgb(red / count, green / count, blue / count)
+        }
+        return to
     }
 
     /** Как повернуть и отразить, чтобы верх оказался сверху. Номера такие же, как в EXIF. */

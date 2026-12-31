@@ -1,13 +1,17 @@
 package com.mediasafe.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.inputmethod.EditorInfo
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -101,6 +105,7 @@ class MainActivity : FragmentActivity() {
                 }
                 Dialogs(model)
                 Notice()
+                AskForNotices()
             }
         } }
     }
@@ -111,6 +116,19 @@ class MainActivity : FragmentActivity() {
     private fun QuietKeyboard(content: @Composable () -> Unit) = InterceptPlatformTextInput({ request, next ->
         next.startInputMethod { attributes -> request.createInputConnection(attributes).also { attributes.imeOptions = attributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING } }
     }, content)
+
+    /** Об открытых видео напоминает уведомление, а на него с Android 13 нужно разрешение. */
+    @Composable
+    private fun AskForNotices() {
+        val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+        LaunchedEffect(model.wantsNotices) {
+            if (!model.wantsNotices) return@LaunchedEffect
+            model.wantsNotices = false
+            if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@LaunchedEffect
+            model.app.goingAway()
+            ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     /** Короткая надпись внизу, как в Telegram. */
     @Composable

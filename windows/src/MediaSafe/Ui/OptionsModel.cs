@@ -52,6 +52,12 @@ public sealed partial class OptionsModel : DialogModel
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ScaleText), nameof(IsUsualScale))] private double scale;
     [ObservableProperty] private PaperView? paper;
 
+    // Открытые видео
+    [ObservableProperty] private string trustedRoot = "";
+    [ObservableProperty] private string trustedUsed = "";
+    [ObservableProperty] private string trustedError = "";
+    [ObservableProperty] private bool hasTrusted;
+
     private readonly Func<long, Emblem> emblemOf;
 
     /// <param name="engine">Программа без окна.</param>
@@ -259,6 +265,49 @@ public sealed partial class OptionsModel : DialogModel
         set => PlaysInFeed = !value;
     }
 
+    // Обновления
+
+    [ObservableProperty] private string updateState = $"У вас версия {UpdateModel.Short(AppInfo.Version)}.";
+    [ObservableProperty] private bool isChecking;
+    [ObservableProperty] private string updateName = "";
+
+    public bool CheckUpdates
+    {
+        get => engine.Options.Current.CheckUpdates;
+        set => engine.Options.Update(options => options with { CheckUpdates = value });
+    }
+
+    [RelayCommand]
+    private async Task CheckUpdate()
+    {
+        if (IsChecking) return;
+        (IsChecking, UpdateState) = (true, "Проверяю…");
+        try
+        {
+            var found = await engine.Updates.Check();
+            UpdateState = found is null ? $"У вас последняя версия, {UpdateModel.Short(AppInfo.Version)}." : $"Вышла версия {UpdateModel.Short(found.Version)}.";
+        }
+        catch (Exception e) when (e is System.Net.Http.HttpRequestException or IOException or OperationCanceledException or Work.UpdateBrokenException)
+        {
+            UpdateState = UpdateModel.Explain(e);
+        }
+        IsChecking = false;
+        Refresh();
+    }
+
+    [RelayCommand]
+    private void OpenUpdate()
+    {
+        if (engine.Updates.Found is { } release) ask(new UpdateModel(engine, release));
+    }
+
+    /// <summary>Пока смотрят одно видео, следующее уже скачивается.</summary>
+    public bool NextAhead
+    {
+        get => engine.Options.Current.NextAhead;
+        set => engine.Options.Update(options => options with { NextAhead = value });
+    }
+
     /// <summary>Картинки для загружаемых видео делает видеокарта. Иначе — процессор.</summary>
     public bool ThumbsByCard
     {
@@ -281,6 +330,10 @@ public sealed partial class OptionsModel : DialogModel
     public override void Refresh()
     {
         Paper = engine.Papers.Current(themes.IsDark);
+        UpdateName = engine.Updates.Found is { } found ? $"Обновить до {UpdateModel.Short(found.Version)}" : "";
+        TrustedRoot = engine.Trusted.Root;
+        var (count, size) = engine.Trusted.OnDisk;
+        (HasTrusted, TrustedUsed) = (count > 0, count == 0 ? "Сейчас там ничего нет." : $"Сейчас там {Words.Videos(count)}, {Words.Size(size)}.");
         if (isMeasuring) return;
         isMeasuring = true;
         Measure().Watch("Размер кеша");
@@ -290,6 +343,30 @@ public sealed partial class OptionsModel : DialogModel
     {
         CacheUsed = $"Сейчас занято {Words.Size(await Task.Run(() => engine.Cache.Size))}";
         isMeasuring = false;
+    }
+
+    [RelayCommand]
+    private void OpenTrusted() => Links.Folder(TrustedRoot);
+
+    [RelayCommand]
+    private void EraseTrusted() => ask(TrustBoxes.Erase(engine, _ => true));
+
+    [RelayCommand]
+    private void ChooseTrustedRoot()
+    {
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Где держать открытые видео" };
+        if (dialog.ShowDialog() == true) TakeTrustedRoot(dialog.FolderName);
+    }
+
+    /// <summary>Другое место для новых открытых видео. Те, что уже есть, остаются на прежнем.</summary>
+    internal void TakeTrustedRoot(string folder)
+    {
+        // В выбранной папке могут лежать чужие вещи, поэтому свои складываем в отдельную.
+        var place = string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)), AppPaths.OpenedName, StringComparison.OrdinalIgnoreCase) ? folder : Path.Combine(folder, AppPaths.OpenedName);
+        TrustedError = Files.Places.Refusal(place) ?? Files.Places.Clash(place, engine.Options.Current.Folders?.Root, "Внутри «Папок на компьютере» открытые видео снова бы зашифровались и ушли в Telegram. Выберите другую.") ?? "";
+        if (TrustedError.Length > 0) return;
+        engine.Options.Update(options => options with { TrustedRoot = place == engine.Trusted.Usual ? "" : place });
+        Refresh();
     }
 
     [RelayCommand]

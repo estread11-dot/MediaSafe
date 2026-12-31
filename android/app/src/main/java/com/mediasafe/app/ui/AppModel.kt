@@ -4,10 +4,13 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import android.util.LruCache
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -15,11 +18,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mediasafe.app.App
+import com.mediasafe.app.BuildConfig
 import com.mediasafe.app.media.PhotoUnreadableException
 import com.mediasafe.app.media.Photos
 import com.mediasafe.app.media.Song
@@ -28,7 +33,6 @@ import com.mediasafe.app.papers.Painted
 import com.mediasafe.app.papers.PaperView
 import com.mediasafe.app.storage.LockState
 import com.mediasafe.app.storage.Section
-import com.mediasafe.app.storage.ShelfView
 import com.mediasafe.app.storage.Theme
 import com.mediasafe.app.telegram.ChatInfo
 import com.mediasafe.app.telegram.TdError
@@ -40,9 +44,16 @@ import com.mediasafe.app.vault.ItemType
 import com.mediasafe.app.work.Draft
 import com.mediasafe.app.work.ImportJob
 import com.mediasafe.app.work.ImportSummary
+import com.mediasafe.app.work.Originals
+import com.mediasafe.app.work.Release
 import com.mediasafe.app.work.SealedItem
 import com.mediasafe.app.work.Shipment
 import com.mediasafe.app.work.UploadView
+import java.io.IOException
+import java.io.OutputStream
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,11 +67,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.io.IOException
-import java.io.OutputStream
-import java.time.LocalDate
-import java.time.OffsetDateTime
-import java.util.Base64
 
 sealed interface Screen {
     data object Home : Screen
@@ -80,7 +86,10 @@ sealed interface Screen {
 
 /** Окошко поверх экрана. */
 sealed interface Dialog {
-    class Question(val title: String, val text: String, val accept: String, val danger: Boolean = false, val work: suspend () -> Unit) : Dialog
+    /** [refused] вызывается, когда ответили [dismiss] или просто закрыли окошко. */
+    class Question(val title: String, val text: String, val accept: String, val danger: Boolean = false, val dismiss: String = "Отмена", val refused: () -> Unit = {}, val work: suspend () -> Unit) : Dialog {
+        var isAgreed = false
+    }
 
     /** [seen] вызывается, когда окошко закрыл сам пользователь, а не замок. */
     class Info(val title: String, val text: String, val seen: () -> Unit = {}) : Dialog
@@ -100,6 +109,9 @@ sealed interface Dialog {
     /** Код, по которому подключится другой телефон. */
     data object Link : Dialog
     data object Password : Dialog
+
+    /** Новая версия: что в ней нового и установка. */
+    class Update(val release: Release) : Dialog
     class Saving(val job: Job) : Dialog
 }
 
@@ -135,6 +147,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Куда ленте надо перейти. Она сама забудет об этом, когда перейдёт. */
     var leap by mutableStateOf<Leap?>(null)
+
+    /** Где остановились в ленте, пока её закрывают сведения или обои. */
+    var anchor: Anchor? = null
+
+    /** Список чатов и настройки тоже остаются там, где их пролистали. */
+    var chatsPlace by mutableStateOf(LazyListState())
+    var settingsPlace by mutableStateOf(ScrollState(0))
     val videos = FeedVideos(this)
 
     /** Нарисованный фон ленты: для какого он размера и из чего. */
@@ -175,6 +194,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 if (!open) return@collect
                 drafts.putAll(withContext(Dispatchers.IO) { engine.typed.load() })
                 typing = true
+                // Из приложения вышли раньше, чем решили, что делать с открытыми видео.
+                if (engine.trusted.isLeft) askAboutLeft()
             }
         }
         viewModelScope.launch {
@@ -198,6 +219,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         viewing = null
         videos.forget()
         leap = null
+        anchor = null
+        chatsPlace = LazyListState()
+        settingsPlace = ScrollState(0)
         dialogs.clear()
         picked.clear()
         typing = false
@@ -269,6 +293,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         (dialog as? Dialog.Saving)?.job?.cancel()
         dialogs -= dialog
         (dialog as? Dialog.Info)?.seen?.invoke()
+        (dialog as? Dialog.Question)?.takeIf { !it.isAgreed }?.refused?.invoke()
     }
 
     // Миниатюры
@@ -288,6 +313,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    /** Размытая копия миниатюры. Лежит там же, где они, и вместе с ними забывается. */
+    suspend fun blurred(key: String, thumb: ImageBitmap): ImageBitmap = withContext(Dispatchers.Default) {
+        Photos.blur(thumb.asAndroidBitmap()).asImageBitmap().also { if (engine.lock.key() != null) thumbs.put(key, it) }
     }
 
     fun faceKeyOf(archive: Archive) = "face/${archive.chatId}/${archive.faceKey}"
@@ -372,13 +402,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Копирует тексты в буфер обмена. На экране Android их не покажет: они могли быть личными. */
     fun copyText(tiles: List<Tile>) {
-        val clip = ClipData.newPlainText("", tiles.sortedBy { it.item.addedAt.toInstant() }.joinToString("\n\n") { it.item.comment })
+        copy(tiles.sortedBy { it.item.addedAt.toInstant() }.joinToString("\n\n") { it.item.comment }, "Текст скопирован.")
+        picked.clear()
+    }
+
+    /** Кладёт в буфер обмена. На экране Android скопированное не покажет: оно могло быть личным. */
+    fun copy(text: String, done: String) {
+        val clip = ClipData.newPlainText("", text)
         if (Build.VERSION.SDK_INT >= 33) clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
         app.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-        notice = "Текст скопирован."
-        picked.clear()
+        notice = done
     }
 
     /** @param all всё, что рядом: просмотр и музыка пойдут дальше по этому списку. */
@@ -388,6 +422,35 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         else -> {
             val media = all.filter { it.item.type == ItemType.PHOTO || it.item.type == ItemType.VIDEO }
             viewing = Viewing(media, media.indexOfFirst { it.key == tile.key }.coerceAtLeast(0), videos.placeOf(tile))
+        }
+    }
+
+    /**
+     * Готовит то, что откроют следом: у видео сначала начало, чтобы оно пошло сразу. Потом до конца докачивается то, что
+     * смотрят, а за ним и следующее. Всё это тише того, что нужно плееру прямо сейчас.
+     */
+    suspend fun lookAhead(now: Tile, beside: Tile?, isHungry: () -> Boolean) {
+        val options = engine.options.state.value
+        fun isAllowed() = engine.options.state.value.let { it.nextAhead && !app.isCostly(it) }
+        if (!isAllowed()) return
+        delay(LOOK_PAUSE)
+        val calm: suspend () -> Unit = {
+            // Из дома могли выйти, и теперь сеть мобильная.
+            if (!isAllowed()) throw CancellationException()
+            while (isHungry()) delay(LOOK_PAUSE)
+        }
+
+        // Очень большое видео вытеснило бы из кеша всё остальное. У такого готовится только начало.
+        fun fits(tile: Tile) = tile.item.size < options.cacheLimit / 3
+        fun isMovie(tile: Tile?) = tile?.item?.type == ItemType.VIDEO && engine.trusted.state.value[tile.item.id]?.ready != true
+        try {
+            withContext(Dispatchers.IO) {
+                if (beside != null && (isMovie(beside) || beside.item.type == ItemType.PHOTO)) engine.originals.warm(beside.chatId, beside.item, Originals.START + 1, calm)
+                if (isMovie(now) && fits(now)) engine.originals.warm(now.chatId, now.item, Int.MAX_VALUE, calm)
+                if (beside != null && beside.item.type != ItemType.AUDIO && fits(beside) && (isMovie(beside) || beside.item.type == ItemType.PHOTO)) engine.originals.warm(beside.chatId, beside.item, Int.MAX_VALUE, calm)
+            }
+        } catch (_: TdError) {
+            // Не вышло заранее, скачается, когда откроют.
         }
     }
 
@@ -401,12 +464,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Показывает материал в ленте, среди того, что добавили в тот же день. */
+    /** Показывает материал в ленте, среди того, что добавили в тот же день. Из сведений о категории возвращаемся в неё же. */
     fun showInFeed(tile: Tile) {
         viewing = null
         search = null
-        engine.options.update { it.copy(view = ShelfView.FEED) }
-        show(tile.chatId, null, Section.ALL)
+        picked.clear()
+        val category = (screens.last() as? Screen.Info)?.takeIf { it.chatId == tile.chatId }?.category
+        show(tile.chatId, category?.takeIf { it == engine.catalog.find(tile.chatId)?.categoryOf(tile.item) }, Section.ALL)
         leap = Leap.ToItem(tile.key)
     }
 
@@ -522,6 +586,99 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         engine.importer.reportSeen()
     }
 
+    // Обновление
+
+    /** Что сказано в настройках о последней проверке. */
+    var updateState by mutableStateOf("У вас версия ${BuildConfig.VERSION_NAME}.")
+
+    fun checkUpdates() {
+        updateState = "Проверяю…"
+        viewModelScope.launch {
+            updateState = try {
+                val found = app.updates.check()
+                if (found != null) ask(Dialog.Update(found))
+                if (found == null) "У вас последняя версия, ${BuildConfig.VERSION_NAME}." else "Вышла версия ${found.number}."
+            } catch (e: IOException) {
+                explainUpdate(e)
+            }
+        }
+    }
+
+    // Открытые видео
+
+    /** Пора спросить разрешение на уведомления: без него об открытых видео некому напомнить. */
+    var wantsNotices by mutableStateOf(false)
+
+    /** «Доверять»: видео скачаются целиком и лягут в приложение без шифрования. В первый раз сначала говорится, что это значит. */
+    fun trust(tiles: List<Tile>) = askToTrust(tiles.first().chatId, tiles.map { it.item }, whole = false).also { picked.clear() }
+
+    /** «Доверять всем видео» в группе или категории. */
+    fun trustAll(chatId: Long, category: String?) {
+        val archive = engine.catalog.find(chatId) ?: return
+        askToTrust(chatId, videosOf(archive, category).filter { it.id !in engine.trusted.state.value && (archive.hasOriginal(it) || engine.originals.isHere(it)) }.sortedByDescending { it.addedAt.toInstant() }, whole = true)
+    }
+
+    private fun videosOf(archive: Archive, category: String?) = archive.items.values.map { it.card }.filter { it.type == ItemType.VIDEO && (category == null || archive.categoryOf(it) == category) }
+
+    private fun askToTrust(chatId: Long, items: List<ItemCard>, whole: Boolean) {
+        val fresh = items.filter { it.type == ItemType.VIDEO && it.id !in engine.trusted.state.value }
+        if (fresh.isEmpty()) return
+        val (size, free) = Words.size(fresh.sumOf { it.size }) to Words.size(engine.trusted.freeSpace())
+        val what = if (whole || fresh.size > 1) "${Words.videos(fresh.size)}, вместе $size" else "Видео занимает $size"
+        if (engine.trusted.lacking(fresh) > 0) return ask(Dialog.Info("Не хватает места", "$what, а в телефоне свободно $free."))
+        val start = {
+            engine.options.update { it.copy(trustExplained = true) }
+            engine.trusted.trust(chatId, fresh)
+            wantsNotices = true
+        }
+        if (!whole && engine.options.state.value.trustExplained) return start()
+        val several = whole || fresh.size > 1
+        val mobile = app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+        ask(
+            Dialog.Question(
+                if (whole) "Доверять всем видео?" else if (several) "Доверять этим видео?" else "Доверять этому видео?",
+                (if (several) "$what. В телефоне свободно $free. Они скачаются целиком и лягут внутри приложения без шифрования. Открываться будут сразу, даже без интернета."
+                else "Оно скачается целиком ($size) и ляжет внутри приложения без шифрования. Открываться будет сразу, даже без интернета.") +
+                    (if (mobile) " Сейчас работает мобильный интернет." else "") +
+                    "\n\nВ галерее и файловых менеджерах такого не видно, а без пароля приложение ничего не покажет. Но шифр эти файлы уже не защищает. Когда выйдете из приложения, появится уведомление с кнопкой «Удалить».",
+                "Доверять",
+            ) { start() },
+        )
+    }
+
+    /** «Больше не доверять»: открытые файлы стираются сразу, в архиве всё остаётся. */
+    fun distrust(tiles: List<Tile>) {
+        val ids = tiles.map { it.item.id }.toSet()
+        picked.clear()
+        viewModelScope.launch {
+            engine.trusted.forget { it.id in ids }
+            notice = if (ids.size == 1) "Открытый файл удалён. В архиве видео осталось." else "Открытые файлы удалены. В архиве всё осталось."
+        }
+    }
+
+    /** Стирает открытые видео группы или категории, а если [chatId] null, то все. */
+    fun eraseOpened(chatId: Long? = null, category: String? = null) {
+        val here = chatId?.let(engine.catalog::find)?.let { videosOf(it, category).map { card -> card.id }.toSet() }
+        val victims = engine.trusted.state.value.values.filter { here == null || it.id in here }
+        if (victims.isEmpty()) return
+        ask(
+            Dialog.Question("Удалить открытые видео?", "${Words.videos(victims.size)}, ${Words.size(victims.sumOf { it.size })}. Сотрутся только открытые копии на этом телефоне. В архиве всё останется.", "Удалить") {
+                // Пока вопрос был на экране, могло открыться ещё одно видео. Оно тоже из этих.
+                if (here == null) engine.trusted.forgetAll() else engine.trusted.forget { it.id in here }
+            },
+        )
+    }
+
+    private fun askAboutLeft() {
+        val (count, size) = engine.trusted.onDisk()
+        ask(
+            Dialog.Question(
+                "Удалить открытые видео?", "С прошлого раза в приложении остались без шифрования: ${Words.videos(count)}, ${Words.size(size)}. Сотрутся только эти копии, в архиве всё останется.", "Удалить", dismiss = "Оставить",
+                refused = engine.trusted::keep,
+            ) { engine.trusted.forgetAll() },
+        )
+    }
+
     // Группы и категории
 
     fun connect(chat: ChatInfo) {
@@ -573,11 +730,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun lock() {
         if (typing) engine.typed.save(drafts.toMap())
         app.music.stop()
+        // Сначала замок, потом очередь: иначе она успела бы взять новый пропуск.
         engine.lock.lock()
+        engine.trusted.hold()
     }
 
     private companion object {
         /** Крупнее снимок ради ленты в память не читается. */
         const val LARGEST_SHARP = 30L shl 20
+
+        /** Сначала пусть пойдёт то, что открыли, а уж потом скачивается запас. */
+        const val LOOK_PAUSE = 700L
     }
 }
