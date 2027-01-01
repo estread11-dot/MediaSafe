@@ -65,6 +65,9 @@ data class Options(
 
     val feedVideo: FeedVideo = FeedVideo.WIFI,
     val videoRepeat: Repeat = Repeat.OFF,
+
+    /** Горизонтальное видео на стоящем экране показывать лёжа, чтобы оно заняло его целиком. */
+    val turnVideos: Boolean = true,
     val musicRepeat: Repeat = Repeat.OFF,
 
     /** Фон ленты в светлой и тёмной теме. Null — обычный. */

@@ -171,6 +171,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Первый запуск ещё не закончен: ключ только что создан, и его надо сохранить. */
     var savingKey by mutableStateOf(false)
 
+    /** На планшете снимки крупнее, поэтому и читаются крупнее. */
+    private val isLarge = app.resources.configuration.smallestScreenWidthDp >= Feed.TABLET
+    private val thumbSide = if (isLarge) 480 else 360
+    private val sharpSide = if (isLarge) 1600 else 1080
+
     private val thumbs = object : LruCache<String, ImageBitmap>(48 shl 20) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
@@ -301,7 +306,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun thumbNow(file: String): ImageBitmap? = thumbs[file]
 
     /** Расшифровывает миниатюру только для того, что видно на экране. */
-    suspend fun thumb(chatId: Long, file: String, side: Int = 360): ImageBitmap? {
+    suspend fun thumb(chatId: Long, file: String, side: Int = thumbSide): ImageBitmap? {
         thumbs[file]?.let { return it }
         return loading.withPermit {
             withContext(Dispatchers.IO) {
@@ -335,7 +340,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         withContext(Dispatchers.IO) {
             try {
                 if (!engine.originals.isHere(tile.item)) null
-                else engine.originals.open(tile.chatId, tile.item).use { reader -> reader.readAll().let { data -> decode(data, 1080).also { data.fill(0) } } }?.also { if (engine.lock.key() != null) sharp.put(tile.key, it) }
+                else engine.originals.open(tile.chatId, tile.item).use { reader -> reader.readAll().let { data -> decode(data, sharpSide).also { data.fill(0) } } }?.also { if (engine.lock.key() != null) sharp.put(tile.key, it) }
             } catch (_: IOException) {
                 null
             }

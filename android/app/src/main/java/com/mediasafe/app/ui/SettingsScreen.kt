@@ -184,6 +184,7 @@ private fun DataPage(model: AppModel, options: Options) {
     Card { Choices(R.drawable.ic_video, "Видео в ленте", FeedVideo.entries, options.feedVideo, { listOf("Играют по Wi-Fi", "Играют всегда", "Только картинка")[it.ordinal] }) { video -> engine.options.update { it.copy(feedVideo = video) } } }
     Hint("Сами играют видео не больше 50 МБ, без звука. Те, что уже есть на телефоне, играют и без интернета.")
     Card {
+        Toggle("Поворачивать горизонтальные видео", "На стоящем экране они сразу лягут и займут его целиком: останется повернуть само устройство.", options.turnVideos) { on -> engine.options.update { it.copy(turnVideos = on) } }
         Toggle("Скачивать следующее видео заранее", "Пока вы смотрите одно, следующее уже скачивается, и листать можно без ожидания.", options.nextAhead) { on -> engine.options.update { it.copy(nextAhead = on) } }
         if (options.nextAhead) Toggle("И по мобильной сети", "Если выключено, заранее скачивается только по Wi-Fi. Видео, которым вы доверяете, тоже его подождут.", options.nextAheadMobile) { on -> engine.options.update { it.copy(nextAheadMobile = on) } }
     }

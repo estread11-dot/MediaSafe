@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -47,8 +49,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mediasafe.app.R
 import com.mediasafe.app.vault.ItemType
 
+/** Сколько плиток в ряду галереи на этом экране. */
+@Composable
+fun columnsOfWindow(): Int {
+    val size = LocalWindowInfo.current.containerSize
+    return with(LocalDensity.current) { Feed.columns(size.width.toDp().value, size.height.toDp().value) }
+}
+
 /** Углы верхнего ряда плиток скруглены, как в профиле Telegram. */
-fun cornerOf(index: Int, count: Int) = RoundedCornerShape(topStart = if (index == 0) 14.dp else 0.dp, topEnd = if (index == minOf(count, 3) - 1) 14.dp else 0.dp)
+fun cornerOf(index: Int, count: Int, columns: Int) = RoundedCornerShape(topStart = if (index == 0) 14.dp else 0.dp, topEnd = if (index == minOf(count, columns) - 1) 14.dp else 0.dp)
 
 /** Плитка «Медиа». У видео внизу слева треугольник и длина. */
 @OptIn(ExperimentalFoundationApi::class)

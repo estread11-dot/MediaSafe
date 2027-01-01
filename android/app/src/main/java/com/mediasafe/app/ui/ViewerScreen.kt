@@ -6,7 +6,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
@@ -67,6 +68,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -95,6 +97,7 @@ import java.io.IOException
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -104,7 +107,7 @@ import kotlinx.coroutines.withContext
 private class Around(val before: Boolean, val after: Boolean)
 
 /** То, чем просмотр управляет, пока на экране видео или снимок. */
-private class Stage(val isZoomed: (Boolean) -> Unit, val turnControls: () -> Unit, val close: () -> Unit, val go: (Int) -> Unit, val nextVideo: () -> Unit) {
+private class Stage(val isZoomed: (Boolean) -> Unit, val isTurned: (Boolean) -> Unit, val turnControls: () -> Unit, val close: () -> Unit, val go: (Int) -> Unit, val nextVideo: () -> Unit) {
     /** Видео на экране ждёт данных из сети. */
     @Volatile
     var isHungry = false
@@ -125,13 +128,18 @@ fun ViewerScreen(model: AppModel, viewing: Viewing) {
     fun fresh(tile: Tile) = archives?.firstOrNull { it.chatId == tile.chatId }?.items?.get(tile.item.id)?.let { tile.copy(held = it) } ?: tile
     val tile = fresh(viewing.tiles[pager.settledPage.coerceIn(viewing.tiles.indices)])
     var zoomed by remember { mutableStateOf(false) }
+    // Видео на экране лежит боком: вместе с ним поворачивается и верхняя строка.
+    val screen = LocalWindowInfo.current.containerSize
+    val turns = model.engine.options.state.collectAsStateWithLifecycle().value.turnVideos
+    var turned by remember { mutableStateOf(turns && viewing.tiles[pager.settledPage].let { it.item.type == ItemType.VIDEO && it.item.width > 0 && turnsOn(it.ratio, screen.width, screen.height) }) }
+    val sideways = isHeldSideways(turned)
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(tile.item.mime)) { uri -> uri?.let { SavePlace(context).file(model, tile.item, tile.chatId, it) } }
     val stage = remember(viewing) {
         fun go(page: Int) {
             if (page in viewing.tiles.indices) scope.launch { pager.animateScrollToPage(page) }
         }
         Stage(
-            isZoomed = { zoomed = it }, turnControls = { controls = !controls }, close = { model.viewing = null }, go = { go(pager.settledPage + it) },
+            isZoomed = { zoomed = it }, isTurned = { turned = it }, turnControls = { controls = !controls }, close = { model.viewing = null }, go = { go(pager.settledPage + it) },
             nextVideo = {
                 // После последнего снова первое.
                 val total = viewing.tiles.size
@@ -158,22 +166,35 @@ fun ViewerScreen(model: AppModel, viewing: Viewing) {
     BackHandler { stage.close() }
     StatusIcons(false, false)
     // Просмотр закрывается и движением вниз или вверх, как в Telegram.
-    val fall = remember { Animatable(0f) }
+    var fall by remember { mutableFloatStateOf(0f) }
     var height by remember { mutableFloatStateOf(1f) }
-    val drag = rememberDraggableState { by -> scope.launch { fall.snapTo(fall.value + by) } }
+    // Палец двигает сразу, а доводка одна: новое движение её обрывает, и они не спорят друг с другом.
+    val drag = rememberDraggableState { by -> fall += by }
+    var gliding by remember { mutableStateOf<Job?>(null) }
+    suspend fun glide(to: Float) = animate(fall, to, animationSpec = tween(200)) { value, _ -> fall = value }
+    // Держат боком, а экран не повернулся: движение вбок для человека — это движение вверх или вниз для экрана, и оно листает.
+    suspend fun leaf(by: Int) {
+        if (pager.settledPage + by !in viewing.tiles.indices) return glide(0f)
+        glide(-by * height)
+        pager.scrollToPage(pager.settledPage + by)
+        fall = 0f
+    }
     Box(
-        Modifier.fillMaxSize().onSizeChanged { height = it.height.toFloat() }.background(Color.Black.copy(alpha = 1f - (abs(fall.value) / height).coerceIn(0f, 1f) * 0.8f))
-            .draggable(drag, Orientation.Vertical, enabled = !zoomed, onDragStopped = { speed -> if (abs(fall.value) > height / 7 || abs(speed) > 2600 && abs(fall.value) > height / 30) stage.close() else fall.animateTo(0f) }),
+        Modifier.fillMaxSize().onSizeChanged { height = it.height.toFloat() }.background(Color.Black.copy(alpha = if (sideways) 1f else 1f - (abs(fall) / height).coerceIn(0f, 1f) * 0.8f))
+            .draggable(drag, Orientation.Vertical, enabled = !zoomed, onDragStarted = { gliding?.cancel() }, onDragStopped = { speed ->
+                val far = abs(fall) > height / 7 || abs(speed) > 2600 && abs(fall) > height / 30
+                if (far && !sideways) stage.close() else gliding = scope.launch { if (far) leaf(if (fall < 0) 1 else -1) else glide(0f) }
+            }),
     ) {
-        HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer { translationY = fall.value }, key = { viewing.tiles.getOrNull(it)?.key ?: it }, userScrollEnabled = !zoomed, beyondViewportPageCount = 0) { page ->
+        HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer { translationY = fall }, key = { viewing.tiles.getOrNull(it)?.key ?: it }, userScrollEnabled = !zoomed, beyondViewportPageCount = 0) { page ->
             val shown = fresh(viewing.tiles.getOrNull(page) ?: return@HorizontalPager)
             val current = page == pager.settledPage
             val around = Around(page > 0, page < viewing.tiles.lastIndex)
             if (shown.item.type == ItemType.PHOTO) PhotoPage(model, shown, current, controls, around, stage)
             else MoviePage(model, shown, current, controls, around, if (page == viewing.start) viewing.from else 0, stage)
         }
-        AnimatedVisibility(controls && fall.value == 0f, Modifier.align(Alignment.TopCenter), fadeIn(), fadeOut()) {
-            Row(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing).padding(4.dp, 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.fillMaxSize().turned(turned)) { AnimatedVisibility(controls && fall == 0f, Modifier.align(Alignment.TopCenter), fadeIn(), fadeOut()) {
+            Row(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(turnedInsets(turned)).padding(4.dp, 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(R.drawable.ic_back, "Закрыть просмотр", Color.White, onClick = stage.close)
                 Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                     Text(tile.item.name, color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -187,7 +208,7 @@ fun ViewerScreen(model: AppModel, viewing: Viewing) {
                 }
                 IconAction(R.drawable.ic_delete, "Удалить из Telegram", Color.White) { model.askToDelete(listOf(tile)) }
             }
-        }
+        } }
     }
 }
 
@@ -245,6 +266,7 @@ private fun PhotoPage(model: AppModel, tile: Tile, current: Boolean, controls: B
         }
     }
     LaunchedEffect(scale > 1.01f, current) { if (current) stage.isZoomed(scale > 1.01f) }
+    LaunchedEffect(current) { if (current) stage.isTurned(false) }
     fun settle(next: Float, by: Offset) {
         scale = next.coerceIn(1f, 8f)
         val (x, y) = place.width * (scale - 1) / 2 to place.height * (scale - 1) / 2
@@ -358,7 +380,12 @@ private fun MoviePage(model: AppModel, tile: Tile, current: Boolean, controls: B
     val ratio = if (size.width > 0 && size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else tile.ratio
     var place by remember { mutableStateOf(IntSize.Zero) }
     val shape by androidx.compose.runtime.rememberUpdatedState(ratio)
-    Box(Modifier.fillMaxSize().onSizeChanged { place = it }.pointerInput(Unit) { detectTapGestures { point -> if (isInside(point, place, shape)) stage.turnControls() else stage.close() } }, Alignment.Center) {
+    // Пока форма неизвестна, не поворачиваем: видео могло бы перевернуться дважды.
+    val screen = LocalWindowInfo.current.containerSize
+    val canTurn = (size.width > 0 || tile.item.width > 0) && turnsOn(ratio, screen.width, screen.height)
+    val turn = canTurn && options.turnVideos
+    LaunchedEffect(turn, current) { if (current) stage.isTurned(turn) }
+    Box(Modifier.fillMaxSize().turned(turn).onSizeChanged { place = it }.pointerInput(Unit) { detectTapGestures { point -> if (isInside(point, place, shape)) stage.turnControls() else stage.close() } }, Alignment.Center) {
         if (movie != null && movie.trouble == null) AndroidView({ TextureView(it) }, Modifier.fitting(ratio).semantics { contentDescription = "Видео ${tile.item.name}" }, update = movie::showOn)
         if (movie?.hasFrame != true) preview?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
         val problem = movie?.trouble?.let(::explain) ?: trouble.ifEmpty { null }
@@ -366,20 +393,22 @@ private fun MoviePage(model: AppModel, tile: Tile, current: Boolean, controls: B
         AnimatedVisibility(controls && movie != null, Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (tile.item.comment.isNotEmpty()) Comment(tile.item.comment)
-                if (movie != null) MovieControls(model, movie, options.videoRepeat, around, problem != null, stage)
+                if (movie != null) MovieControls(model, movie, options.videoRepeat, around, problem != null, if (canTurn) turn else null, stage)
             }
         }
     }
 }
 
 @Composable
-private fun MovieControls(model: AppModel, movie: Movie, repeat: Repeat, around: Around, broken: Boolean, stage: Stage) = Column(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 6.dp)) {
+private fun MovieControls(model: AppModel, movie: Movie, repeat: Repeat, around: Around, broken: Boolean, turn: Boolean?, stage: Stage) = Column(Modifier.fillMaxWidth().background(Color(0x99000000)).windowInsetsPadding(turnedInsets(turn == true)).padding(horizontal = 6.dp)) {
     if (!broken) Row(verticalAlignment = Alignment.CenterVertically) { Rewind(movie.place, movie.length, Color.White, Modifier.weight(1f), movie::seekTo) }
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         RepeatAction(repeat, "видео", Color.White) { model.engine.options.update { it.copy(videoRepeat = Repeat.entries[(repeat.ordinal + 1) % Repeat.entries.size]) } }
         IconAction(R.drawable.ic_previous, "Предыдущее", Color.White, around.before) { stage.go(-1) }
         IconAction(if (movie.isPlaying) R.drawable.ic_pause else R.drawable.ic_play, if (movie.isPlaying) "Пауза" else "Играть", Color.White, !broken, onClick = movie::toggle)
         IconAction(R.drawable.ic_next, "Следующее", Color.White, around.after) { stage.go(1) }
+        // Кнопка есть, только когда поворот что-то меняет: горизонтальное видео на стоящем экране.
+        if (turn != null) IconAction(R.drawable.ic_turn, if (turn) "Не поворачивать видео" else "Повернуть на весь экран", if (turn) skin.accent else Color.White) { model.engine.options.update { it.copy(turnVideos = !it.turnVideos) } }
         Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClickLabel = "Скорость", role = Role.Button, onClick = movie::turnSpeed), Alignment.Center) {
             Text(speedText(movie.speed), color = if (movie.speed == 1f) Color.White else skin.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }

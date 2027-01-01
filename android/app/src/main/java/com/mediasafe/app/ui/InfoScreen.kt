@@ -119,6 +119,7 @@ fun InfoScreen(model: AppModel, archives: List<Archive>, place: Screen.Info) {
     val above = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val below = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val pinned = with(density) { (above + BAR).roundToPx() }
+    val columns = columnsOfWindow()
 
     // Где сейчас вкладки: на своём месте в сетке или уже прилипли под шапкой.
     val tabsAt by remember(state, pinned) { derivedStateOf { max(pinned, state.itemAt("tabs") ?: if (state.firstVisibleItemIndex >= HEAD - 1) pinned else Int.MAX_VALUE) } }
@@ -135,7 +136,7 @@ fun InfoScreen(model: AppModel, archives: List<Archive>, place: Screen.Info) {
     StatusIcons(!skin.dark, !skin.dark)
     Box(Modifier.fillMaxSize().background(skin.ground).swipes(shown?.tabs.orEmpty(), tab, ::turn)) {
         LazyVerticalGrid(
-            GridCells.Fixed(3), Modifier.fillMaxSize(), state, PaddingValues(bottom = below + 24.dp),
+            GridCells.Fixed(columns), Modifier.fillMaxSize(), state, PaddingValues(bottom = below + 24.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(if (tab == InfoTab.MEDIA) 2.dp else 0.dp),
         ) {
             item("head", { GridItemSpan(maxLineSpan) }) { Head(model, archives, archive, category, title, above, { 1 - gone }) }
@@ -144,7 +145,7 @@ fun InfoScreen(model: AppModel, archives: List<Archive>, place: Screen.Info) {
             else if (shown != null && tab != null) {
                 val tiles = shown.of(tab)
                 itemsIndexed(tiles, { _, tile -> tile.key }, { _, _ -> GridItemSpan(if (tab == InfoTab.MEDIA) 1 else maxLineSpan) }, { _, _ -> tab }) { i, tile ->
-                    if (tab == InfoTab.MEDIA) MediaTile(model, tile, fates.of(tile), cornerOf(i, tiles.size)) { model.press(tile, tiles) }
+                    if (tab == InfoTab.MEDIA) MediaTile(model, tile, fates.of(tile), cornerOf(i, tiles.size, columns)) { model.press(tile, tiles) }
                     else FileLine(model, tile, fates.of(tile), i == 0, i == tiles.lastIndex) { if (tile.item.isNote && model.picked.isEmpty()) model.showInFeed(tile) else model.press(tile, tiles) }
                 }
             }

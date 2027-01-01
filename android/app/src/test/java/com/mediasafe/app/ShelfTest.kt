@@ -8,6 +8,7 @@ import com.mediasafe.app.ui.FeedRow
 import com.mediasafe.app.ui.InfoTab
 import com.mediasafe.app.ui.Line
 import com.mediasafe.app.ui.Mosaic
+import com.mediasafe.app.ui.turnsOn
 import com.mediasafe.app.ui.Places
 import com.mediasafe.app.ui.Seen
 import com.mediasafe.app.ui.Shelves
@@ -192,6 +193,51 @@ class ShelfTest {
         // Одиночные снимки все одной ширины. Высокий не выше полутора ширин, а панорама не превращается в полоску.
         for ((ratio, height) in listOf(16 / 9f to 169f, 4 / 3f to 225f, 1f to 300f, 3 / 4f to 400f, 9 / 16f to 405f, 0.2f to 405f, 10f to 90f))
             assertEquals(Mosaic.Place(0f, 0f, 300f, height), Mosaic.lay(listOf(ratio), 300f).places.single())
+    }
+
+    @Test
+    fun `на планшете лента во всю ширину, а на телефоне прежняя`() {
+        // Телефон стоя и боком: как было всегда.
+        assertEquals(282f, Feed.room(360f, 800f, 120f).picture, 0.01f)
+        assertEquals(333f, Feed.room(411f, 890f, 130f).let { it.picture.also { width -> assertEquals(width, it.text, 0f) } }, 0.01f)
+        assertEquals(200f, Feed.room(800f, 360f, 120f).picture, 0.01f)
+        assertEquals(Float.POSITIVE_INFINITY, Feed.room(411f, 890f, 130f).height, 0f)
+        assertEquals(listOf(3, 3), listOf(Feed.columns(411f, 890f), Feed.columns(890f, 411f)))
+        // Планшет стоя и боком.
+        assertEquals(Feed.Room(722f, 1035f, 640f), Feed.room(800f, 1280f, 130f))
+        assertEquals(1202f, Feed.room(1280f, 800f, 130f).picture, 0.01f)
+        assertEquals(listOf(4, 6), listOf(Feed.columns(800f, 1280f), Feed.columns(1280f, 800f)))
+    }
+
+    @Test
+    fun `на планшете снимки и альбомы помещаются на экране целиком`() {
+        for ((width, height) in listOf(722f to 1035f, 1202f to 603f)) {
+            for (ratio in listOf(0.3f, 9 / 16f, 3 / 4f, 1f, 4 / 3f, 16 / 9f, 3f)) {
+                val place = Mosaic.lay(listOf(ratio), width, height).places.single()
+                assertTrue("$ratio в $width×$height", place.width <= width && place.height <= height)
+                // Снимок растёт, пока не упрётся в ширину или высоту.
+                assertTrue("$ratio в $width×$height мелкий", place.width > width - 1 || place.height > height - 1)
+                // Вертикальный не уже телефонного: бока закроет размытый фон. Остальные целиком и без полей.
+                assertTrue("$ratio в $width×$height узкий", place.width >= 420f)
+                if (ratio >= 0.75f) assertEquals(ratio, place.width / place.height, 0.01f)
+            }
+            for (count in 2..Mosaic.MOST) for (ratio in listOf(9 / 16f, 1f, 16 / 9f)) {
+                val layout = Mosaic.lay(List(count) { ratio }, width, height)
+                assertTrue("альбом из $count: ${layout.width}×${layout.height}", layout.height <= height + 1 && layout.width <= width)
+                for ((_, line) in layout.places.groupBy { it.y }) assertEquals(layout.width, line.last().x + line.last().width, 0.01f)
+                // Боком альбом тоже становится шире телефонного.
+                if (width > height) assertTrue("узкий альбом из $count: ${layout.width}", layout.width >= 420f)
+            }
+        }
+    }
+
+    @Test
+    fun `горизонтальное видео ложится только на стоящем экране`() {
+        for ((width, height) in listOf(1080 to 2400, 1600 to 2560)) {
+            assertEquals(listOf(true, true, false, false, false), listOf(16 / 9f, 21 / 9f, 1f, 1.1f, 9 / 16f).map { turnsOn(it, width, height) })
+            // Экран уже лежит: горизонтальному и так просторно, а вертикальное не переворачивается.
+            assertEquals(listOf(false, false), listOf(16 / 9f, 9 / 16f).map { turnsOn(it, height, width) })
+        }
     }
 
     @Test

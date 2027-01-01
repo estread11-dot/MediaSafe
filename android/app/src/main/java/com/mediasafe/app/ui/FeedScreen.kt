@@ -230,9 +230,9 @@ fun FeedList(model: AppModel, archives: List<Archive>, chatId: Long?, category: 
     Videos(model, state, shown, bounds)
     BoxWithConstraints(modifier.fillMaxSize()) {
         FeedBack(model)
-        // На повёрнутом телефоне снимок не должен быть выше экрана. Справа остаётся место для круглой кнопки и ползунка.
         val tall = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
-        val widest = minOf(maxWidth - 78.dp, tall / 2).coerceIn(200.dp, 420.dp)
+        val bars = insets.calculateTopPadding() + insets.calculateBottomPadding()
+        val room = remember(maxWidth, tall, bars) { Feed.room(maxWidth.value, tall.value, bars.value) }
         if (shown == null) return@BoxWithConstraints
         if (shown.rows.isEmpty()) return@BoxWithConstraints Empty(model, archives, chatId, section, search)
         val inOrder = remember(shown) { shown.rows.asReversed().filterIsInstance<FeedRow.Message>().flatMap { it.tiles } }
@@ -248,7 +248,7 @@ fun FeedList(model: AppModel, archives: List<Archive>, chatId: Long?, category: 
             items(shown.rows, key = { it.key }, contentType = { row -> (row as? FeedRow.Message)?.isPicture }) { row ->
                 when (row) {
                     is FeedRow.Day -> Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), Alignment.Center) { DayPill(model, row.text) { model.ask(Dialog.Calendar(shown.tiles, row.day)) } }
-                    is FeedRow.Message -> MessageBox(model, row, nameOf(row.tiles[0]), widest, options.textSize, fates, bounds, row.key == found, inOrder, share)
+                    is FeedRow.Message -> MessageBox(model, row, nameOf(row.tiles[0]), room, options.textSize, fates, bounds, row.key == found, inOrder, share)
                 }
             }
         }
@@ -366,7 +366,7 @@ private fun FloatingDay(model: AppModel, state: LazyListState, shown: Laid, lift
  * @param name что написать над ним. Пусто, если называть нечего.
  */
 @Composable
-private fun MessageBox(model: AppModel, row: FeedRow.Message, name: String, widest: Dp, textSize: Int, fates: Fates, bounds: HashMap<String, LayoutCoordinates>, found: Boolean, all: List<Tile>, share: (List<Tile>) -> Unit) {
+private fun MessageBox(model: AppModel, row: FeedRow.Message, name: String, room: Feed.Room, textSize: Int, fates: Fates, bounds: HashMap<String, LayoutCoordinates>, found: Boolean, all: List<Tile>, share: (List<Tile>) -> Unit) {
     val glow by animateColorAsState(if (found) skin.accent.copy(alpha = 0.3f) else Color.Transparent, label = "found")
     val bubble = skin.bubble
     val first = row.tiles[0]
@@ -383,7 +383,8 @@ private fun MessageBox(model: AppModel, row: FeedRow.Message, name: String, wide
             }, bubble)
         }
         Column(Modifier.clip(RoundedCornerShape(17.dp, 17.dp, 17.dp, if (bare) 17.dp else 0.dp)).background(bubble)) {
-            val layout = if (row.isPicture) remember(row.tiles, widest) { Mosaic.lay(row.tiles.map { it.ratio }, widest.value) } else null
+            val layout = if (row.isPicture) remember(row.tiles, room) { Mosaic.lay(row.tiles.map { it.ratio }, room.picture, room.height) } else null
+            val widest = room.text.dp
             if (name.isEmpty()) Spacer(Modifier.height(if (row.isPicture) 0.dp else 7.dp)) else Text(
                 name, Modifier.then(if (layout != null) Modifier.width(layout.width.dp) else Modifier.widthIn(max = widest)).padding(12.dp, 6.dp, 12.dp, if (row.isPicture) 6.dp else 1.dp),
                 color = if (first.category.isEmpty()) inkOf(first.chatId) else inkOf(first.item.category), fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,

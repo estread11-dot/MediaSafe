@@ -206,7 +206,7 @@ fun PapersScreen(model: AppModel) {
             IconAction(R.drawable.ic_back, "Назад") { model.back() }
             BarTitle("Обои", if (dark) "для тёмной темы" else "для светлой темы", Modifier.padding(start = 8.dp))
         }
-        LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyVerticalGrid(GridCells.Fixed(columnsOfWindow()), Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) { Preview(model, current) { papers.choose(it, dark) } }
             item {
                 Column(
